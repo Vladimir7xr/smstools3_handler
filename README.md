@@ -34,7 +34,7 @@ A set of scripts for executing commands on a server via SMS messages. Solution f
 
 ### Security and Reliability
 
-- Rate limiting per phone number (protects against command flooding and SMS balance drain)
+- Rate limiting per phone number
 - Execution timeouts (60 sec for regular commands, 30 sec for network commands) with process tree cleanup
 - Detailed logging of all operations in three separate logs
 - Automatic log rotation with configurable size and optional compression
