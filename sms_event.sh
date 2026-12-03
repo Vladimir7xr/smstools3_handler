@@ -8,7 +8,7 @@ readonly SEND_BACK_REPORT="YES"
 readonly MAX_SMS_LENGTH=900
 readonly MAX_LOG_LENGTH=2000
 readonly SENDSMS="/usr/local/bin/sendsms"
-readonly COMMAND_MODE="ALL"   # "ALL" or "LIST"
+readonly COMMAND_MODE="LIST"   # "ALL" or "LIST"
 
 readonly MAX_LOG_SIZE_KB=512
 readonly LOG_BACKUP_COUNT=7
@@ -29,7 +29,7 @@ readonly COMMAND_LOG="/var/log/sms_commands.log"
 
 ALLOWED_COMMANDS=()
 # For LIST mode:
-# ALLOWED_COMMANDS=("date" "uptime" "df -h" "systemctl status sshd")
+ALLOWED_COMMANDS=("date" "uptime" "df -h" "systemctl status sshd")
 
 HOST_SHORT="$(hostname -s 2>/dev/null || hostname)"
 readonly HOST_SHORT
