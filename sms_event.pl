@@ -2,8 +2,12 @@
 use strict;
 use warnings;
 use POSIX 'strftime';
-use File::Basename;
-use File::Copy;
+use File::Basename qw(dirname basename);
+use File::Copy qw(copy);
+use File::Path qw(make_path);
+use Sys::Hostname qw(hostname);
+use Encode qw(decode FB_CROAK);
+use Fcntl qw(O_RDWR O_CREAT LOCK_EX);
 
 # ============ CONFIGURATION ============
 my @ALLOW_PHONES = ("79991234567", "79991234568");
@@ -12,437 +16,488 @@ my $SEND_BACK_REPORT = "YES";
 my $MAX_SMS_LENGTH = 900;
 my $MAX_LOG_LENGTH = 2000;
 my $SENDSMS = "/usr/local/bin/sendsms";
-my $COMMAND_MODE = "ALL";  # "ALL" or "LIST"
+my $COMMAND_MODE = "ALL";    # "ALL" or "LIST"
 my $MAX_LOG_SIZE_KB = 512;
 my $LOG_BACKUP_COUNT = 7;
 my $USE_GZIP = "NO";
+my $MAX_OUTPUT_BYTES = 65536;
 
-# ALWAYS declare @ALLOWED_COMMANDS, even if empty
-my @ALLOWED_COMMANDS = ();  # Empty by default
+my @ALLOWED_COMMANDS = ();
+# For LIST mode:
+# @ALLOWED_COMMANDS = ("date", "uptime", "df -h");
 
-# For LIST mode, uncomment and fill:
-# @ALLOWED_COMMANDS = (
-#     "date",
-#     "uptime",
-#     "df -h",
-#     "systemctl status sshd",
-#     "ping -c 3 8.8.8.8",
-#     "tail -20 /var/log/syslog",
-#     "service --status-all",
-#     "/root/scripts/reboot_server.sh"
-# );
+my $RATE_DIR = "/var/tmp/sms_rate";
+my $RATE_MAX = 10;
+my $RATE_WINDOW = 3600;
+my $RATE_MIN_INTERVAL = 2;
 
-# ============ PATH CONSTANTS ============
 my $SMS_LOG = "/var/tmp/sms.log";
 my $CTRL_LOG = "/var/log/smsctrl.log";
 my $COMMAND_LOG = "/var/log/sms_commands.log";
 
-# ============ LOGGING FUNCTIONS ============
+my $HOSTNAME = hostname();
+$HOSTNAME =~ s/\..*//;
+
+# ============ HELPERS ============
+sub which {
+    my ($cmd) = @_;
+    for my $dir (split /:/, $ENV{PATH} // '') {
+        next unless length $dir;
+        my $p = "$dir/$cmd";
+        return $p if -f $p && -x $p;
+    }
+    return undef;
+}
+
+sub sanitize_log {
+    my ($s) = @_;
+    $s = '' unless defined $s;
+    $s =~ s/[\x00-\x1f\x7f]/./g;
+    return $s;
+}
+
+sub sanitize_output {
+    my ($s) = @_;
+    $s = '' unless defined $s;
+    $s =~ s/[\x00-\x09\x0b-\x1f\x7f]/./g;
+    return $s;
+}
+
 sub log_message {
-    my ($message) = @_;
-    my $timestamp = strftime("%b %d %Y %H:%M:%S", localtime);
-    my $hostname = `hostname -s`;
-    chomp $hostname;
+    my ($msg) = @_;
+    my $ts = strftime("%b %d %Y %H:%M:%S", localtime);
     open(my $fh, '>>', $CTRL_LOG) or return;
-    print $fh "$timestamp $hostname $message\n";
+    print $fh $ts . " " . $HOSTNAME . " " . sanitize_log($msg) . "\n";
     close $fh;
 }
 
+# ============ LOG ROTATION ============
 sub rotate_logs {
     my ($logfile) = @_;
     return unless -f $logfile;
-    
-    my $max_size_bytes = $MAX_LOG_SIZE_KB * 1024;
-    my $file_size = -s $logfile;
-    
-    return if $file_size <= $max_size_bytes;
-    
-    log_message("Rotating log file: $logfile (size: " . int($file_size/1024) . "KB, limit: ${MAX_LOG_SIZE_KB}KB)");
-    
-    my $timestamp = strftime("%Y%m%d_%H%M%S", localtime);
-    my $archive_file = "$logfile.$timestamp";
-    
-    if ($USE_GZIP eq "YES" && system("which gzip > /dev/null 2>&1") == 0) {
-        if (system("gzip -c '$logfile' > '${archive_file}.gz' 2>/dev/null") == 0) {
-            $archive_file .= ".gz";
-            log_message("Created compressed log archive: $archive_file");
-        } else {
-            log_message("ERROR: Failed to compress log file, creating uncompressed backup");
-            copy($logfile, $archive_file) or warn "Copy failed: $!";
+
+    my $lockfile = "$logfile.rotate.lock";
+    open(my $lock, '>>', $lockfile) or return;
+    flock($lock, LOCK_EX) or do { close $lock; return; };
+
+    my $limit = $MAX_LOG_SIZE_KB * 1024;
+    my $size = -s $logfile // 0;
+    if ($size <= $limit) { close $lock; return; }
+
+    log_message("Rotating log: $logfile (" . int($size / 1024) . "KB)");
+
+    my $ts = strftime("%Y%m%d_%H%M%S", localtime);
+    my $archive = "$logfile.$ts";
+    my $ok = 0;
+
+    if ($USE_GZIP eq "YES") {
+        my $gzip = which('gzip');
+        if ($gzip) {
+            my $pid = fork();
+            if (defined $pid) {
+                if ($pid == 0) {
+                    open(STDOUT, '>', "$archive.gz") or exit 1;
+                    open(STDERR, '>', '/dev/null');
+                    exec($gzip, '-c', $logfile);
+                    exit 127;
+                }
+                waitpid($pid, 0);
+                if (($? >> 8) == 0) { $archive .= ".gz"; $ok = 1; }
+            }
         }
-    } else {
-        copy($logfile, $archive_file) or warn "Copy failed: $!";
-        log_message("Created uncompressed log backup: $archive_file");
     }
-    
-    # Clear current log
-    open(my $fh, '>', $logfile);
-    close $fh;
-    
-    # Clean old backups
+
+    if (!$ok) {
+        if (!copy($logfile, $archive)) {
+            log_message("ERROR: backup failed: $!");
+            close $lock;
+            return;
+        }
+    }
+
+    if (open(my $fh, '>', $logfile)) { close $fh; }
+    else { log_message("ERROR: truncate failed: $!"); close $lock; return; }
+
     cleanup_old_backups($logfile);
+    close $lock;
 }
 
 sub cleanup_old_backups {
     my ($logfile) = @_;
     my $dir = dirname($logfile);
     my $base = basename($logfile);
-    
-    my @backups = glob("$dir/$base.*");
+
+    opendir(my $dh, $dir) or return;
+    my @all = readdir($dh);
+    closedir $dh;
+
+    my @backups = map { "$dir/$_" }
+                  grep { /^\Q$base\E\.\d{8}_\d{6}(?:\.gz)?$/ } @all;
     return unless @backups;
-    
-    # Sort by modification time (newest first)
+
     @backups = sort { -M $b <=> -M $a } @backups;
-    
-    if (@backups > $LOG_BACKUP_COUNT) {
-        for (my $i = $LOG_BACKUP_COUNT; $i < @backups; $i++) {
-            unlink $backups[$i] or warn "Failed to delete $backups[$i]: $!";
-            log_message("Removed old log backup: $backups[$i]");
+    for (my $i = $LOG_BACKUP_COUNT; $i < @backups; $i++) {
+        if (unlink $backups[$i]) {
+            log_message("Removed old backup: $backups[$i]");
+        } else {
+            log_message("WARN: unlink failed: $backups[$i]: $!");
         }
     }
 }
 
-# ============ SMS LOGGING FUNCTION ============
-sub log_sms {
+# ============ SMS PARSING ============
+sub parse_sms_file {
     my ($file) = @_;
-    my $timestamp = strftime("%b %d %Y %H:%M:%S", localtime);
-    
-    # Ensure directory exists
-    system("mkdir -p " . dirname($SMS_LOG) . " 2>/dev/null");
-    
-    open(my $sms_fh, '>>', $SMS_LOG) or warn "Cannot open SMS log: $!";
-    print $sms_fh "====== SMS received: $timestamp ======\n";
-    
-    # Extract and log sender info clearly
-    my $sender_info = extract_sender($file);
-    if ($sender_info) {
-        print $sms_fh "From: $sender_info\n";
+    my %r = (sender => '', body => '', is_ucs2 => 0, headers => []);
+
+    open(my $fh, '<', $file) or return \%r;
+    binmode $fh;
+    local $/;
+    my $content = <$fh>;
+    close $fh;
+    $content = '' unless defined $content;
+
+    my ($head, $body) = split /\r?\n\r?\n/, $content, 2;
+    $head //= '';
+    $body //= '';
+
+    $r{is_ucs2} = 1 if $head =~ /Alphabet:\s*UCS2/;
+
+    for my $line (split /\r?\n/, $head) {
+        if ($line =~ /^From:\s*(.+)$/) {
+            my $s = $1;
+            $s =~ s/^\s+|\s+$//g;
+            $r{sender} = $s;
+        }
+        push @{$r{headers}}, $line if $line =~ /^(?:Received|Sent|Subject):/;
     }
-    
-    # Try to read and log the message properly
-    my $is_ucs2 = 0;
-    
-    # Check if it's UCS2 encoded
-    open(my $in_fh, '<', $file) or do {
-        print $sms_fh "[Cannot open file for reading]\n\n";
-        close $sms_fh;
-        return;
-    };
-    
-    my $in_body = 0;
-    my $body_content = "";
-    
-    while (my $line = <$in_fh>) {
-        chomp $line;
-        
-        # Check for encoding marker
-        if ($line =~ /Alphabet:\s*UCS2/) {
-            $is_ucs2 = 1;
-            next;
-        }
-        
-        # Skip empty line that separates headers from body
-        if ($line eq "" && !$in_body) {
-            $in_body = 1;
-            next;
-        }
-        
-        if (!$in_body) {
-            # Log important headers (not all of them)
-            if ($line =~ /^(Received:|Sent:|Subject:)/) {
-                print $sms_fh "$line\n";
-            }
-        } else {
-            # This is the message body
-            $body_content .= $line . "\n";
-        }
-    }
-    close $in_fh;
-    
-    # Process message body based on encoding
-    if ($body_content) {
-        print $sms_fh "\nMessage body:\n";
-        
-        if ($is_ucs2) {
-            if (system("which iconv > /dev/null 2>&1") == 0) {
-                # Write body to temp file for iconv processing
-                my $temp_file = "/tmp/sms_temp_$$";
-                open(my $temp_fh, '>', $temp_file);
-                print $temp_fh $body_content;
-                close $temp_fh;
-                
-                # Convert UCS2 to UTF-8
-                my $converted = `iconv -f UCS-2 -t UTF-8 '$temp_file' 2>/dev/null`;
-                unlink $temp_file;
-                
-                if ($converted) {
-                    print $sms_fh $converted;
-                } else {
-                    print $sms_fh "[UCS2 message - conversion failed]\n";
-                    print $sms_fh "[Raw hex dump]:\n";
-                    # Show hex representation instead of binary garbage
-                    for (my $i = 0; $i < length($body_content); $i += 16) {
-                        my $chunk = substr($body_content, $i, 16);
-                        my $hex = unpack('H*', $chunk);
-                        $hex =~ s/(.{2})/$1 /g;
-                        print $sms_fh sprintf("%04x: %-48s\n", $i, $hex);
-                    }
-                }
+    $r{body} = $body;
+    return \%r;
+}
+
+sub decode_ucs2 {
+    my ($body) = @_;
+    my $out = eval { decode('UCS-2', $body, FB_CROAK) };
+    return defined $out ? $out : undef;
+}
+
+sub log_sms {
+    my ($r) = @_;
+    my $ts = strftime("%b %d %Y %H:%M:%S", localtime);
+
+    open(my $fh, '>>', $SMS_LOG) or return;
+    print $fh "====== SMS received: $ts ======\n";
+    print $fh "From: " . sanitize_log($r->{sender}) . "\n" if length $r->{sender};
+    print $fh sanitize_log($_) . "\n" for @{$r->{headers}};
+
+    my $body = $r->{body};
+    if (length $body) {
+        print $fh "\nMessage body:\n";
+        if ($r->{is_ucs2}) {
+            my $decoded = decode_ucs2($body);
+            if (defined $decoded) {
+                print $fh $decoded;
             } else {
-                print $sms_fh "[UCS2 message, but iconv not available]\n";
-                print $sms_fh "[Install iconv package for proper decoding]\n";
+                print $fh "[UCS2 decode failed; hex dump]\n";
+                for (my $i = 0; $i < length $body; $i += 16) {
+                    my $chunk = substr($body, $i, 16);
+                    my $hex = unpack('H*', $chunk);
+                    $hex =~ s/(.{2})/$1 /g;
+                    print $fh sprintf("%04x: %-48s\n", $i, $hex);
+                }
             }
         } else {
-            # Regular text - just print it
-            print $sms_fh $body_content;
+            print $fh $body;
         }
     } else {
-        print $sms_fh "[No message body found]\n";
+        print $fh "[No message body]\n";
     }
-    
-    print $sms_fh "\n";
-    close $sms_fh;
+    print $fh "\n";
+    close $fh;
 }
 
-# Helper function to escape shell commands safely
-sub shell_escape {
-    my ($command) = @_;
-    $command =~ s/'/'\\''/g;
-    return "'$command'";
+# ============ SAFE EXECUTION ============
+sub kill_tree {
+    my ($pid) = @_;
+    kill('KILL', -$pid);
+    kill('KILL', $pid);
 }
 
-# ============ SAFE COMMAND EXECUTION ============
 sub safe_execute {
-    my ($command) = @_;
-    
-    # Check for dangerous patterns
-    my @dangerous_patterns = ("rm -rf", "dd ", "mkfs", "fdisk");
-    foreach my $pattern (@dangerous_patterns) {
-        if ($command =~ /\Q$pattern\E/) {
-            return "ERROR: Dangerous command pattern '$pattern' is blocked";
-        }
+    my ($cmd) = @_;
+    my $timeout = ($cmd =~ /\b(?:ping|curl|wget|nc)\b/) ? 30 : 60;
+
+    pipe(my $r, my $w) or return "ERROR: pipe: $!";
+    my $pid = fork();
+    if (!defined $pid) {
+        close $r; close $w;
+        return "ERROR: fork: $!";
     }
-    
-    # Use Perl's built-in alarm for timeout
-    my $timeout_seconds = 60;
-    if ($command =~ /ping|curl|wget|nc/) {
-        $timeout_seconds = 30;
+    if ($pid == 0) {
+        close $r;
+        setpgrp(0, 0);
+        open(STDIN, '<', '/dev/null');
+        open(STDOUT, '>&', $w);
+        open(STDERR, '>&', $w);
+        close $w;
+        exec('/bin/sh', '-c', $cmd);
+        exit 127;
     }
-    
-    my $output = "";
-    
+    close $w;
+
+    my $output = '';
+    my $truncated = 0;
+    my $deadline = time() + $timeout;
+    my $caught = '';
+
     eval {
         local $SIG{ALRM} = sub { die "TIMEOUT\n" };
-        alarm($timeout_seconds);
-        
-        # Execute command using /bin/sh explicitly
-        my $escaped_cmd = shell_escape($command);
-        $output = `/bin/sh -c $escaped_cmd 2>&1`;
-        
+        alarm($timeout);
+        while (1) {
+            if (time() >= $deadline) { $truncated = 2; last; }
+            my $n = sysread($r, my $buf, 4096);
+            if (!defined $n) { $caught = "read: $!"; last; }
+            last if $n == 0;
+            if (length($output) + $n > $MAX_OUTPUT_BYTES) {
+                my $space = $MAX_OUTPUT_BYTES - length($output);
+                $output .= substr($buf, 0, $space) if $space > 0;
+                $truncated = 1;
+                last;
+            }
+            $output .= $buf;
+        }
         alarm(0);
     };
-    
-    alarm(0);  # Clear any pending alarm
-    
-    if ($@) {
-        if ($@ eq "TIMEOUT\n") {
-            return "ERROR: Execution timeout ($timeout_seconds seconds)";
-        } else {
-            return "ERROR: Failed to execute command: $@";
-        }
+    $caught = $@ if $@;
+    alarm(0);
+    close $r;
+
+    my $is_timeout = ($caught eq "TIMEOUT\n") || $truncated == 2;
+
+    if ($is_timeout) {
+        kill_tree($pid);
+        waitpid($pid, 0);
+        return "ERROR: timeout ($timeout seconds)";
     }
-    
-    # Get exit code
-    my $exit_code = $? >> 8;
-    
-    # Add exit code to output for non-zero exits
-    if ($exit_code != 0) {
-        $output = "Exit code: $exit_code\n" . $output;
+    if ($caught) {
+        kill_tree($pid);
+        waitpid($pid, 0);
+        return "ERROR: $caught";
     }
-    
+    kill_tree($pid) if $truncated == 1;
+    waitpid($pid, 0);
+    my $exit = $? >> 8;
+
+    $output .= "\n... [truncated at $MAX_OUTPUT_BYTES bytes]" if $truncated == 1;
+    $output = "Exit: $exit\n" . $output if $exit != 0;
     return $output;
 }
 
-# ============ EXTRACT SENDER ============
-sub extract_sender {
-    my ($file) = @_;
-    open(my $fh, '<', $file) or return "";
-    
+# ============ RATE LIMIT ============
+sub check_rate_limit {
+    my ($phone) = @_;
+
+    my $safe = $phone;
+    $safe =~ s/[^0-9A-Za-z+]//g;
+    return 1 if $safe eq '';
+
+    if (!-d $RATE_DIR || -l $RATE_DIR) {
+        mkdir($RATE_DIR, 0700);
+    }
+    return 1 unless -d $RATE_DIR && !-l $RATE_DIR;
+
+    my $file = "$RATE_DIR/$safe";
+    my $now = time();
+
+    sysopen(my $fh, $file, O_RDWR | O_CREAT, 0600) or return 1;
+    flock($fh, LOCK_EX) or do { close $fh; return 1; };
+
+    seek($fh, 0, 0);
+    my @stamps;
     while (my $line = <$fh>) {
-        if ($line =~ /^From:\s*(.+)/) {
-            close $fh;
-            my $sender = $1;
-            $sender =~ s/^\s+|\s+$//g;  # trim whitespace
-            return $sender;
-        }
+        chomp $line;
+        push @stamps, $line if $line =~ /^\d+$/;
     }
-    
+
+    @stamps = grep { $_ >= $now - $RATE_WINDOW } @stamps;
+
+    my $deny = 0;
+    if (@stamps) {
+        $deny = 1 if $now - $stamps[-1] < $RATE_MIN_INTERVAL;
+        $deny = 1 if @stamps >= $RATE_MAX;
+    }
+
+    if (!$deny) {
+        push @stamps, $now;
+        seek($fh, 0, 0);
+        truncate($fh, 0);
+        print $fh join("\n", @stamps) . "\n";
+    }
+
     close $fh;
-    
-    # Try strings for binary files
-    if (-B $file) {
-        my $sender = `strings '$file' 2>/dev/null | grep -m1 '^From: '`;
-        if ($sender =~ /^From:\s*(.+)/) {
-            my $result = $1;
-            $result =~ s/^\s+|\s+$//g;
-            return $result;
-        }
-    }
-    
-    return "";
+    return !$deny;
 }
 
-# ============ MAIN PROCESSING ============
-sub process_received {
-    my ($file) = @_;
-    
-    # Extract sender
-    my $phone = extract_sender($file);
-    if (!$phone) {
-        log_message("ERROR: Failed to extract sender information from $file");
+# ============ SEND SMS ============
+sub send_sms {
+    my ($phone, $msg) = @_;
+
+    if (!-x $SENDSMS) {
+        log_message("ERROR: $SENDSMS not executable");
         return 0;
     }
-    
-    # Check if it's a phone number or service message
-    if ($phone !~ /^[0-9+][0-9]{10,14}$/) {
-        log_message("INFO: Service SMS received from: '$phone'");
+
+    my $pid = fork();
+    if (!defined $pid) {
+        log_message("ERROR: fork: $!");
+        return 0;
+    }
+    if ($pid == 0) {
+        open(STDIN, '<', '/dev/null');
+        open(STDOUT, '>', '/dev/null');
+        open(STDERR, '>', '/dev/null');
+        exec($SENDSMS, $phone, $msg);
+        exit 127;
+    }
+    waitpid($pid, 0);
+    return ($? >> 8) == 0;
+}
+
+# ============ PROCESSING ============
+sub cleanup_sms_file {
+    my ($f) = @_;
+    return unless -f $f && !-l $f;
+    unlink $f or warn "Failed to delete $f: $!";
+}
+
+sub process_received {
+    my ($r, $file) = @_;
+
+    my $phone = $r->{sender};
+    if (!length $phone) {
+        log_message("ERROR: no sender in $file");
+        cleanup_sms_file($file);
+        return 0;
+    }
+
+    if ($phone !~ /^\+?\d{10,15}$/) {
+        log_message("INFO: service SMS from '" . sanitize_log($phone) . "'");
+        cleanup_sms_file($file);
         return 1;
     }
-    
-    # Check if number is allowed
+
+    my $norm = $phone;
+    $norm =~ s/^\+//;
+
     my $allowed = 0;
-    foreach my $allowed_phone (@ALLOW_PHONES) {
-        if ($phone eq $allowed_phone) {
-            $allowed = 1;
-            last;
-        }
+    for my $p (@ALLOW_PHONES) {
+        my $pn = $p;
+        $pn =~ s/^\+//;
+        if ($pn eq $norm) { $allowed = 1; last; }
     }
-    
+
     if (!$allowed) {
-        log_message("BLOCKED: SMS from unauthorized number $phone");
+        log_message("BLOCKED: unauthorized sender " . sanitize_log($phone));
+        cleanup_sms_file($file);
         return 1;
     }
-    
-    log_message("Processing SMS from authorized number: $phone");
-    
-    # Extract command
-    my $command = "";
-    open(my $fh, '<', $file) or return 0;
-    
-    while (my $line = <$fh>) {
-        if ($line =~ /\Q$COMMAND_CHAR\E(.+)/) {
-            $command = $1;
-            $command =~ s/^\s+|\s+$//g;
-            last;
-        }
+
+    log_message("Authorized SMS from " . sanitize_log($phone));
+
+    my $command = '';
+    if ($r->{body} =~ /\Q$COMMAND_CHAR\E([^\n]+)/) {
+        $command = $1;
+        $command =~ s/^\s+|\s+$//g;
     }
-    close $fh;
-    
-    if (!$command) {
-        log_message("WARNING: SMS from $phone doesn't contain command after $COMMAND_CHAR");
+
+    if (!length $command) {
+        log_message("WARN: no command in SMS from " . sanitize_log($phone));
+        cleanup_sms_file($file);
         return 1;
     }
-    
-    # Command validation based on mode
-    my $output = "";
+
+    if (!check_rate_limit($norm)) {
+        log_message("RATE LIMIT: " . sanitize_log($phone));
+        cleanup_sms_file($file);
+        return 1;
+    }
+
+    my $output;
     if ($COMMAND_MODE eq "LIST") {
         my $found = 0;
-        foreach my $allowed_cmd (@ALLOWED_COMMANDS) {
-            if ($command eq $allowed_cmd) {
-                $found = 1;
-                last;
-            }
+        for my $c (@ALLOWED_COMMANDS) {
+            if ($c eq $command) { $found = 1; last; }
         }
-        
         if ($found) {
             $output = safe_execute($command);
         } else {
-            $output = "ERROR: Command '$command' is not allowed";
-            log_message("SECURITY: Blocked unauthorized command '$command' from $phone");
+            log_message("SECURITY: blocked command '" . sanitize_log($command) . "' from " . sanitize_log($phone));
+            $output = "ERROR: Command not allowed";
         }
-    } else { # ALL mode
+    } else {
         $output = safe_execute($command);
-        # No warning for ALL mode - trusted administrators know what they're doing
     }
-    
-    # Log command execution
-    my $timestamp = strftime("%b %d %Y %H:%M:%S", localtime);
-    my $log_output = $output;
-    if (length($log_output) > $MAX_LOG_LENGTH) {
-        $log_output = substr($log_output, 0, $MAX_LOG_LENGTH) . "... [log truncated to $MAX_LOG_LENGTH chars]";
+
+    my $ts = strftime("%b %d %Y %H:%M:%S", localtime);
+    my $log_out = $output;
+    if (length($log_out) > $MAX_LOG_LENGTH) {
+        $log_out = substr($log_out, 0, $MAX_LOG_LENGTH) . "... [truncated]";
     }
-    
-    open(my $cmd_fh, '>>', $COMMAND_LOG) or warn "Cannot open command log: $!";
-    print $cmd_fh "=== $timestamp ===\n";
-    print $cmd_fh "Sender: $phone\n";
-    print $cmd_fh "Command: $command\n";
-    print $cmd_fh "Output (" . length($output) . " characters, logged " . length($log_output) . "):\n";
-    print $cmd_fh "$log_output\n\n";
-    close $cmd_fh;
-    
-    # Send response if needed
+
+    if (open(my $cf, '>>', $COMMAND_LOG)) {
+        print $cf "=== $ts ===\n";
+        print $cf "Sender: " . sanitize_log($phone) . "\n";
+        print $cf "Command: " . sanitize_log($command) . "\n";
+        print $cf "Output (" . length($output) . " chars, logged " . length($log_out) . "):\n";
+        print $cf sanitize_output($log_out) . "\n\n";
+        close $cf;
+    }
+
     if ($SEND_BACK_REPORT eq "YES") {
-        my $sms_output = $output;
-        if (length($sms_output) > $MAX_SMS_LENGTH) {
-            $sms_output = substr($sms_output, 0, $MAX_SMS_LENGTH) . "... [output truncated]";
+        my $sms = $output;
+        if (length($sms) > $MAX_SMS_LENGTH) {
+            $sms = substr($sms, 0, $MAX_SMS_LENGTH) . "... [truncated]";
         }
-        
-        log_message("Preparing SMS response to $phone: " . length($sms_output) . " chars");
-        
-        if (system("'$SENDSMS' '$phone' '$sms_output' > /dev/null 2>&1") == 0) {
-            log_message("Response sent: $phone, length: " . length($sms_output) . " characters");
+        if (send_sms($phone, $sms)) {
+            log_message("Reply sent to " . sanitize_log($phone) . " (" . length($sms) . " chars)");
         } else {
-            log_message("ERROR: Failed to send response to $phone");
+            log_message("ERROR: reply to " . sanitize_log($phone) . " failed");
         }
     }
-    
-    # Delete the file
-    unlink $file or warn "Failed to delete $file: $!";
-    log_message("Deleted file: $file");
-    
+
+    cleanup_sms_file($file);
     return 1;
 }
 
 # ============ MAIN ============
-# Initialize logs
-system("mkdir -p " . dirname($SMS_LOG) . " 2>/dev/null");
-system("mkdir -p " . dirname($CTRL_LOG) . " 2>/dev/null");
-system("mkdir -p " . dirname($COMMAND_LOG) . " 2>/dev/null");
-system("touch '$SMS_LOG' '$CTRL_LOG' '$COMMAND_LOG' 2>/dev/null");
+make_path(dirname($SMS_LOG), dirname($CTRL_LOG), dirname($COMMAND_LOG));
 
 rotate_logs($CTRL_LOG);
 rotate_logs($COMMAND_LOG);
 rotate_logs($SMS_LOG);
 
-# Check arguments
 if (@ARGV < 2) {
-    log_message("ERROR: Insufficient parameters. Usage: $0 <status> <file>");
-    print STDERR "ERROR: Insufficient parameters. Usage: $0 <status> <file>\n";
+    log_message("ERROR: usage: $0 <status> <file>");
+    print STDERR "ERROR: usage: $0 <status> <file>\n";
     exit 1;
 }
 
-my $status = $ARGV[0];
-my $file = $ARGV[1];
+my ($status, $file) = @ARGV;
 
 if (!-f $file) {
-    log_message("ERROR: File not found: $file");
-    print STDERR "ERROR: File not found: $file\n";
+    log_message("ERROR: file not found: $file");
+    print STDERR "ERROR: file not found: $file\n";
     exit 1;
 }
 
-if ($status eq "RECEIVED") {
-    # Log SMS to SMS_LOG first
-    log_sms($file);
-    
-    # Process the SMS
-    if (!process_received($file)) {
-        log_message("ERROR: Failed to process received SMS");
+if ($status eq 'RECEIVED') {
+    my $parsed = parse_sms_file($file);
+    log_sms($parsed);
+    if (!process_received($parsed, $file)) {
+        log_message("ERROR: processing failed");
         exit 1;
     }
-} else {
-    # Silently ignore SENT and other statuses
-    exit 0;
 }
 
-log_message("Processing completed for status: $status");
+log_message("Completed status=$status");
 exit 0;
