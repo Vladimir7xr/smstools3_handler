@@ -16,7 +16,7 @@ my $SEND_BACK_REPORT = "YES";
 my $MAX_SMS_LENGTH = 900;
 my $MAX_LOG_LENGTH = 2000;
 my $SENDSMS = "/usr/local/bin/sendsms";
-my $COMMAND_MODE = "ALL";    # "ALL" or "LIST"
+my $COMMAND_MODE = "LIST";    # "ALL" or "LIST"
 my $MAX_LOG_SIZE_KB = 512;
 my $LOG_BACKUP_COUNT = 7;
 my $USE_GZIP = "NO";
@@ -24,7 +24,7 @@ my $MAX_OUTPUT_BYTES = 65536;
 
 my @ALLOWED_COMMANDS = ();
 # For LIST mode:
-# @ALLOWED_COMMANDS = ("date", "uptime", "df -h");
+@ALLOWED_COMMANDS = ("date", "uptime", "df -h");
 
 my $RATE_DIR = "/var/tmp/sms_rate";
 my $RATE_MAX = 10;
