@@ -24,12 +24,12 @@ my $MAX_OUTPUT_BYTES = 65536;
 
 my @ALLOWED_COMMANDS = ();
 # For LIST mode:
-@ALLOWED_COMMANDS = ("date", "uptime", "df -h");
+@ALLOWED_COMMANDS = ("date", "uptime", "reboot");
 
 my $RATE_DIR = "/var/tmp/sms_rate";
-my $RATE_MAX = 10;
-my $RATE_WINDOW = 3600;
-my $RATE_MIN_INTERVAL = 2;
+my $RATE_MAX = 20;  #Max_Coommands
+my $RATE_WINDOW = 3600;  #Within_Seconds
+my $RATE_MIN_INTERVAL = 2;  #Not_More_Than_1_Command_Per_Seconds
 
 my $SMS_LOG = "/var/tmp/sms.log";
 my $CTRL_LOG = "/var/log/smsctrl.log";
@@ -432,7 +432,8 @@ sub process_received {
             $output = safe_execute($command);
         } else {
             log_message("SECURITY: blocked command '" . sanitize_log($command) . "' from " . sanitize_log($phone));
-            $output = "ERROR: Command not allowed";
+            cleanup_sms_file($file);
+            return 1;
         }
     } else {
         $output = safe_execute($command);
