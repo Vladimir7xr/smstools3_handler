@@ -34,11 +34,10 @@ A set of scripts for executing commands on a server via SMS messages. Solution f
 
 ### Security and Reliability
 
-- Protection against dangerous commands (e.g., `rm -rf`, `dd`, `mkfs`)
-- Execution timeouts (60 sec for regular commands, 30 sec for network commands)
+- Rate limiting per phone number (protects against command flooding and SMS balance drain)
+- Execution timeouts (60 sec for regular commands, 30 sec for network commands) with process tree cleanup
 - Detailed logging of all operations in three separate logs
 - Automatic log rotation with configurable size and optional compression
-- Dependency checking at startup
 
 ---
 
@@ -148,6 +147,10 @@ sudo chown smstools:smstools /usr/local/bin/sms_event.sh
 	MAX_LOG_SIZE_KB=512  # The maximum log file size after which rotation begins (kilobytes)
 	LOG_BACKUP_COUNT=7  # Total number of archive copies
 	USE_GZIP="NO"  # Whether to use GZIP for archive copies compression (recommended to set to "NO" when using ZFS filesystem)
+	RATE_DIR="/var/tmp/sms_rate"   # Directory for storing rate limit timestamps
+	RATE_MAX=20                    # Maximum commands allowed within RATE_WINDOW
+	RATE_WINDOW=3600               # Time window in seconds (e.g., 3600 = 1 hour)
+	RATE_MIN_INTERVAL=2            # Minimum seconds between consecutive commands
     ```
 
 ---
@@ -182,11 +185,11 @@ Server (SMS reply): `15:32:45 up 45 days, 3:21, 1 user, load average: 0.08, 0.03
 ### Critical Security Measures
 
 - **Phone number whitelist**: Only specified numbers can control the server.
-- **Dangerous command blocking**: Automatic blocking of `rm -rf`, `dd`, `mkfs`.
+- **Rate limiting**: Limits command frequency per phone number to prevent flooding and SMS balance drain.
 - **Two access modes**:
     - **LIST** (recommended): Only predefined safe commands.
-    - **ALL** (administrative): Any commands, but with dangerous command filter.
-- **Logging**: All actions are logged in `/var/log/sms_commands.log`.
+    - **ALL** (administrative): Executes any command directly without filtering (use with extreme caution).
+- **Logging**: All actions are logged in `/var/log/sms_commands.log` and `/var/log/smsctrl.log`.
 
 ---
 
