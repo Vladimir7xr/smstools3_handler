@@ -27,13 +27,13 @@ A set of scripts for executing commands on a server via SMS messages. Solution f
 ### Core Functionality
 
 - Execute commands on a server via SMS
-- Phone number authorization — only trusted numbers
-- Two security modes: `"ALL"` (any command) and `"LIST"` (allowed only)
 - Automatic response with command execution results
 - UCS2 encoding support for Cyrillic and other alphabets
 
 ### Security and Reliability
 
+- Two security modes: `"ALL"` (any command) and `"LIST"` (allowed only)
+- Phone number authorization — only trusted numbers
 - Rate limiting per phone number
 - Execution timeouts (60 sec for regular commands, 30 sec for network commands) with process tree cleanup
 - Detailed logging of all operations in three separate logs
