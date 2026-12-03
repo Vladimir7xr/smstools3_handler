@@ -8,7 +8,7 @@ readonly SEND_BACK_REPORT="YES"
 readonly MAX_SMS_LENGTH=900
 readonly MAX_LOG_LENGTH=2000
 readonly SENDSMS="/usr/local/bin/sendsms"
-readonly COMMAND_MODE="LIST"   # "ALL" or "LIST"
+readonly COMMAND_MODE="ALL"   # "ALL" or "LIST"
 
 readonly MAX_LOG_SIZE_KB=512
 readonly LOG_BACKUP_COUNT=7
@@ -29,7 +29,7 @@ readonly COMMAND_LOG="/var/log/sms_commands.log"
 
 ALLOWED_COMMANDS=()
 # For LIST mode:
-ALLOWED_COMMANDS=("date" "uptime" "df -h" "systemctl status sshd")
+# ALLOWED_COMMANDS=("date" "uptime" "df -h" "systemctl status sshd")
 
 HOST_SHORT="$(hostname -s 2>/dev/null || hostname)"
 readonly HOST_SHORT
@@ -341,40 +341,37 @@ check_rate_limit() {
     [[ -d "$RATE_DIR" && ! -L "$RATE_DIR" ]] || return 0
 
     local rate_file="$RATE_DIR/$safe_phone"
-    local now
-    now=$(date +%s)
-    local -a stamps=()
+    [[ -L "$rate_file" ]] && return 0
 
-    if [[ -f "$rate_file" && ! -L "$rate_file" ]]; then
+    (
+        flock -x 9 || exit 0
+        chmod 600 "$rate_file" 2>/dev/null || true
+
+        local now
+        now=$(date +%s)
+
+        local -a stamps=()
         local s
-        while IFS= read -r s; do
+        while IFS= read -r s <&9; do
             [[ "$s" =~ ^[0-9]+$ ]] && stamps+=("$s")
-        done < "$rate_file" 2>/dev/null || true
-    fi
+        done
 
-    local -a fresh=()
-    local s
-    for s in "${stamps[@]}"; do
-        (( s >= now - RATE_WINDOW )) && fresh+=("$s")
-    done
+        local -a fresh=()
+        for s in "${stamps[@]}"; do
+            (( s >= now - RATE_WINDOW )) && fresh+=("$s")
+        done
 
-    local deny=0
-    if (( ${#fresh[@]} > 0 )); then
-        (( now - fresh[${#fresh[@]}-1] < RATE_MIN_INTERVAL )) && deny=1
-        (( ${#fresh[@]} >= RATE_MAX )) && deny=1
-    fi
+        if (( ${#fresh[@]} > 0 )); then
+            (( now - fresh[${#fresh[@]}-1] < RATE_MIN_INTERVAL )) && exit 1
+            (( ${#fresh[@]} >= RATE_MAX )) && exit 1
+        fi
 
-    if (( deny )); then
-        return 1
-    fi
+        fresh+=("$now")
 
-    fresh+=("$now")
-    {
-        flock -x 9 2>/dev/null || true
-        printf '%s\n' "${fresh[@]}" > "$rate_file" 2>/dev/null || true
-    } 9>"$rate_file.lock" 2>/dev/null || true
-
-    return 0
+        : > "$rate_file"
+        printf '%s\n' "${fresh[@]}" >&9
+        exit 0
+    ) 9<>"$rate_file"
 }
 
 # ============ COMMAND DISPATCH ============
@@ -395,9 +392,8 @@ execute_command() {
             if (( allowed )); then
                 out=$(safe_execute "$command" 2>&1) || exit_code=$?
             else
-                out="ERROR: Command not allowed"
                 log "SECURITY: blocked '$command' from $(sanitize_log "$phone")"
-                exit_code=1
+                return 2
             fi
             ;;
         *)
@@ -491,14 +487,13 @@ process_received() {
         return 0
     fi
 
-    local output
-    output=$(execute_command "$command" "$phone" 2>&1) || true
+    local output exec_rc=0
+    output=$(execute_command "$command" "$phone" 2>&1) || exec_rc=$?
 
-    if [[ "$SEND_BACK_REPORT" == "YES" ]]; then
-        local sms_out="$output"
-        if (( ${#sms_out} > MAX_SMS_LENGTH )); then
-            sms_out="${sms_out:0:$MAX_SMS_LENGTH}... [truncated]"
-        fi
+    if (( exec_rc == 2 )); then
+        cleanup_sms_file "$file"
+        return 0
+    fi
         if send_sms "$phone" "$sms_out"; then
             log "Reply sent to $(sanitize_log "$phone") (${#sms_out} chars)"
         else
