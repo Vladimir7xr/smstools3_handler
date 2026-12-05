@@ -8,7 +8,6 @@ A lightweight Dashboard widget for **OPNsense** that displays the last 10 incomi
 
 - Displays the **10 most recent incoming SMS messages** (newest on top) parsed from `/var/tmp/sms.log`.
 - Shows **modem model, state** (`Idle`, `Receiving`, `Sending`), and **GSM signal indicator** (visual signal bars, percentage, dBm, and quality rating) from `/var/log/smsd_stats/status`.
-- Auto-refreshes every **10 seconds**.
 - Built-in XSS protection and full visual compatibility with the OPNsense dark theme (`cicada`).
 
 ## Prerequisites
