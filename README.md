@@ -195,8 +195,7 @@ The repository also includes an optional Dashboard Widget for OPNsense that prov
 
 - Displays the 10 most recent incoming SMS messages (parsed from `/var/tmp/sms.log`).
 - Shows real-time modem model, state (Idle / Receiving / Sending) and GSM signal strength (visual bars, percentage, dBm, quality rating) from `/var/log/smsd_stats/status`.
-- Auto-refreshes every 10 seconds.
-- Built-in XSS protection and full compatibility with the OPNsense dark theme.
+- Built-in XSS protection and full compatibility with the OPNsense dark theme (cicada).
 
 ### Prerequisites
 
