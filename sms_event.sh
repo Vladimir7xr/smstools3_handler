@@ -8,7 +8,7 @@ readonly SEND_BACK_REPORT="YES"
 readonly MAX_SMS_LENGTH=900
 readonly MAX_LOG_LENGTH=2000
 readonly SENDSMS="/usr/local/bin/sendsms"
-readonly COMMAND_MODE="LIST"   # "ALL" or "LIST"
+readonly COMMAND_MODE="LIST"
 
 readonly MAX_LOG_SIZE_KB=512
 readonly LOG_BACKUP_COUNT=7
@@ -19,7 +19,7 @@ readonly MAX_CMD_TIMEOUT=60
 readonly NET_CMD_TIMEOUT=30
 
 readonly RATE_DIR="/var/tmp/sms_rate"
-readonly RATE_MAX=10
+readonly RATE_MAX=20
 readonly RATE_WINDOW=3600
 readonly RATE_MIN_INTERVAL=2
 
@@ -27,9 +27,7 @@ readonly SMS_LOG="/var/tmp/sms.log"
 readonly CTRL_LOG="/var/log/smsctrl.log"
 readonly COMMAND_LOG="/var/log/sms_commands.log"
 
-ALLOWED_COMMANDS=()
-# For LIST mode:
-ALLOWED_COMMANDS=("date" "uptime" "df -h" "systemctl status sshd")
+ALLOWED_COMMANDS=("date" "uptime" "reboot")
 
 HOST_SHORT="$(hostname -s 2>/dev/null || hostname)"
 readonly HOST_SHORT
@@ -42,13 +40,13 @@ SMS_IS_UCS2=0
 # ============ HELPERS ============
 sanitize_log() {
     local s="${1:-}"
-    s=$(printf '%s' "$s" | tr '\n\r\t' '   ' | tr -d '\000-\010\013\014\016-\037\177') || true
+    s=$(printf '%s' "$s" | LC_ALL=C tr '\001-\037\177' '.')
     printf '%s' "$s"
 }
 
 sanitize_output() {
     local s="${1:-}"
-    s=$(printf '%s' "$s" | tr -d '\000-\010\013\014\016-\037\177') || true
+    s=$(printf '%s' "$s" | LC_ALL=C tr '\001-\011\013-\037\177' '.')
     printf '%s' "$s"
 }
 
@@ -98,8 +96,9 @@ validate_configuration() {
 }
 
 check_dependencies() {
-    local deps=(grep sed awk tr stat mkdir touch rm cut head find flock date hostname iconv)
+    local deps=(grep sed awk tr stat mkdir touch rm cut head find flock date hostname)
     local missing=()
+    local dep
     for dep in "${deps[@]}"; do
         command -v "$dep" >/dev/null 2>&1 || missing+=("$dep")
     done
@@ -115,6 +114,8 @@ check_dependencies() {
     fi
     command -v timeout >/dev/null 2>&1 || log "WARNING: timeout not found, commands run without timeout"
     command -v gzip    >/dev/null 2>&1 || log "WARNING: gzip not found, backups will be uncompressed"
+    command -v iconv   >/dev/null 2>&1 || log "WARNING: iconv not found, UCS2 decode unavailable"
+    command -v od      >/dev/null 2>&1 || log "WARNING: od not found, UCS2 hex dump unavailable"
 }
 
 # ============ LOG ROTATION ============
@@ -170,7 +171,9 @@ cleanup_old_backups() {
         fi
     done < <(find "$dir" -maxdepth 1 -type f -name "${base}.*" -print0 2>/dev/null)
 
-    (( ${#backups[@]} <= LOG_BACKUP_COUNT )) && return 0
+    if (( ${#backups[@]} <= LOG_BACKUP_COUNT )); then
+        return 0
+    fi
 
     local -a sorted
     mapfile -t sorted < <(
@@ -228,30 +231,13 @@ parse_sms_file() {
         fi
     done <<< "$header_block"
 
-    if [[ -z "$SMS_SENDER" ]] && (( SMS_IS_UCS2 )) && command -v iconv >/dev/null 2>&1; then
-        local decoded
-        decoded=$(iconv -f UCS-2 -t UTF-8 -- "$file" 2>/dev/null || true)
-        while IFS= read -r line; do
-            line="${line%$'\r'}"
-            if [[ "$line" == From:* ]]; then
-                SMS_SENDER="${line#From:}"
-                SMS_SENDER="${SMS_SENDER#"${SMS_SENDER%%[![:space:]]*}"}"
-                SMS_SENDER="${SMS_SENDER%"${SMS_SENDER##*[![:space:]]}"}"
-                break
-            fi
-        done <<< "$decoded"
-    fi
-
     return 0
 }
 
 decode_sms_body() {
     if (( SMS_IS_UCS2 )); then
-        if command -v iconv >/dev/null 2>&1; then
-            printf '%s' "$SMS_BODY" | iconv -f UCS-2 -t UTF-8 2>/dev/null || printf '[UCS2 decode failed]'
-        else
-            printf '[UCS2 body, iconv not installed]'
-        fi
+        command -v iconv >/dev/null 2>&1 || return 1
+        printf '%s' "$SMS_BODY" | iconv -f UCS-2 -t UTF-8 2>/dev/null
     else
         printf '%s' "$SMS_BODY"
     fi
@@ -259,7 +245,7 @@ decode_sms_body() {
 
 # ============ SMS LOGGING ============
 log_sms() {
-    local ts body
+    local ts
     ts=$(date '+%b %d %Y %H:%M:%S')
     mkdir -p "$(dirname "$SMS_LOG")" 2>/dev/null || true
 
@@ -275,9 +261,22 @@ log_sms() {
             esac
         done <<< "$SMS_HEADERS"
 
-        printf '\nMessage body:\n'
-        body=$(decode_sms_body)
-        printf '%s\n\n' "$(sanitize_output "$body")"
+        if [[ -n "$SMS_BODY" ]]; then
+            printf '\nMessage body:\n'
+            local decoded rc=0
+            decoded=$(decode_sms_body) || rc=$?
+            if (( rc == 0 )); then
+                printf '%s\n' "$(sanitize_output "$decoded")"
+            else
+                printf '[UCS2 decode failed; hex dump]\n'
+                if command -v od >/dev/null 2>&1; then
+                    printf '%s' "$SMS_BODY" | od -A x -t x1z 2>/dev/null || true
+                fi
+            fi
+        else
+            printf '[No message body]\n'
+        fi
+        printf '\n'
     } >> "$SMS_LOG" 2>/dev/null || true
 }
 
@@ -285,9 +284,9 @@ log_sms() {
 safe_execute() {
     local command="$1"
     local timeout_seconds=$MAX_CMD_TIMEOUT
-    case "$command" in
-        *ping*|*curl*|*wget*|*nc*) timeout_seconds=$NET_CMD_TIMEOUT ;;
-    esac
+    if [[ "$command" =~ (^|[^a-zA-Z0-9_])(ping|curl|wget|nc)([^a-zA-Z0-9_]|$) ]]; then
+        timeout_seconds=$NET_CMD_TIMEOUT
+    fi
 
     local tmp_out
     tmp_out=$(mktemp -t sms_exec.XXXXXX) || { printf 'ERROR: mktemp failed'; return 1; }
@@ -297,30 +296,31 @@ safe_execute() {
     if command -v timeout >/dev/null 2>&1; then
         timeout --signal=TERM --kill-after=5s "${timeout_seconds}s" \
             bash -c "$command" 2>&1 \
-            | head -c "$(( MAX_OUTPUT_BYTES + 1 ))" > "$tmp_out" || true
-        exit_code=${PIPESTATUS[0]}
+            | head -c "$(( MAX_OUTPUT_BYTES + 1 ))" > "$tmp_out" \
+            || exit_code=${PIPESTATUS[0]}
     else
         log "WARNING: timeout unavailable, running '$command' without timeout"
         bash -c "$command" 2>&1 \
-            | head -c "$(( MAX_OUTPUT_BYTES + 1 ))" > "$tmp_out" || true
-        exit_code=${PIPESTATUS[0]}
+            | head -c "$(( MAX_OUTPUT_BYTES + 1 ))" > "$tmp_out" \
+            || exit_code=${PIPESTATUS[0]}
     fi
 
-    local size out
+    local size out truncated=0
     size=$(stat -c%s "$tmp_out" 2>/dev/null || echo 0)
     if (( size > MAX_OUTPUT_BYTES )); then
         out=$(head -c "$MAX_OUTPUT_BYTES" "$tmp_out" 2>/dev/null || true)
         out+=$'\n'"... [truncated at ${MAX_OUTPUT_BYTES} bytes]"
+        truncated=1
     else
         out=$(cat -- "$tmp_out" 2>/dev/null || true)
     fi
     rm -f -- "$tmp_out" 2>/dev/null || true
 
     if (( exit_code == 124 || exit_code == 137 )); then
-        printf 'ERROR: Execution timeout (%s seconds)' "$timeout_seconds"
+        printf 'ERROR: timeout (%s seconds)' "$timeout_seconds"
         return 124
     fi
-    if (( exit_code != 0 )); then
+    if (( ! truncated && exit_code != 0 )); then
         printf 'Exit: %s\n%s' "$exit_code" "$out"
         return "$exit_code"
     fi
@@ -341,77 +341,46 @@ check_rate_limit() {
     [[ -d "$RATE_DIR" && ! -L "$RATE_DIR" ]] || return 0
 
     local rate_file="$RATE_DIR/$safe_phone"
-    [[ -L "$rate_file" ]] && return 0
+    local now
+    now=$(date +%s)
 
     (
-        flock -x 9 || exit 0
-        chmod 600 "$rate_file" 2>/dev/null || true
-
-        local now
-        now=$(date +%s)
+        exec 8<>"$rate_file" 2>/dev/null || exit 0
+        flock -x 8 2>/dev/null || exit 0
 
         local -a stamps=()
         local s
-        while IFS= read -r s <&9; do
-            [[ "$s" =~ ^[0-9]+$ ]] && stamps+=("$s")
+        while IFS= read -r s <&8; do
+            [[ "$s" =~ ^[0-9]+$ ]] && stamps+=("$s") || true
         done
 
         local -a fresh=()
         for s in "${stamps[@]}"; do
-            (( s >= now - RATE_WINDOW )) && fresh+=("$s")
+            (( s >= now - RATE_WINDOW )) && fresh+=("$s") || true
         done
 
+        local deny=0
         if (( ${#fresh[@]} > 0 )); then
-            (( now - fresh[${#fresh[@]}-1] < RATE_MIN_INTERVAL )) && exit 1
-            (( ${#fresh[@]} >= RATE_MAX )) && exit 1
+            (( now - fresh[${#fresh[@]}-1] < RATE_MIN_INTERVAL )) && deny=1 || true
+            (( ${#fresh[@]} >= RATE_MAX )) && deny=1 || true
+        fi
+
+        if (( deny )); then
+            exit 1
         fi
 
         fresh+=("$now")
-
-        : > "$rate_file"
-        printf '%s\n' "${fresh[@]}" >&9
+        { printf '%s\n' "${fresh[@]}"; } > "$rate_file" 2>/dev/null || exit 0
         exit 0
-    ) 9<>"$rate_file"
-}
-
-# ============ COMMAND DISPATCH ============
-execute_command() {
-    local command="$1"
-    local phone="$2"
-    local out exit_code=0
-
-    case "$COMMAND_MODE" in
-        ALL)
-            out=$(safe_execute "$command" 2>&1) || exit_code=$?
-            ;;
-        LIST)
-            local allowed=0 c
-            for c in "${ALLOWED_COMMANDS[@]}"; do
-                if [[ "$c" == "$command" ]]; then allowed=1; break; fi
-            done
-            if (( allowed )); then
-                out=$(safe_execute "$command" 2>&1) || exit_code=$?
-            else
-                log "SECURITY: blocked '$command' from $(sanitize_log "$phone")"
-                return 2
-            fi
-            ;;
-        *)
-            out="ERROR: invalid COMMAND_MODE"
-            exit_code=1
-            ;;
-    esac
-
-    log_command "$phone" "$command" "$out"
-    printf '%s' "$out"
-    return "$exit_code"
+    )
+    return $?
 }
 
 # ============ SENDING SMS ============
 send_sms() {
     local phone="$1" msg="$2"
     [[ -x "$SENDSMS" ]] || { log "ERROR: $SENDSMS not executable"; return 1; }
-    if "$SENDSMS" "$phone" "$msg" >/dev/null 2>&1; then
+    if "$SENDSMS" "$phone" "$msg" </dev/null >/dev/null 2>&1; then
         return 0
     fi
     return 1
@@ -420,9 +389,8 @@ send_sms() {
 # ============ FILE CLEANUP ============
 cleanup_sms_file() {
     local f="$1"
-    if [[ -f "$f" && ! -L "$f" ]]; then
-        rm -f -- "$f" 2>/dev/null && log "Deleted $f" || log "WARN: could not delete $f"
-    fi
+    [[ -f "$f" && ! -L "$f" ]] || return 0
+    rm -f -- "$f" 2>/dev/null || log "WARN: could not delete $f"
 }
 
 # ============ MAIN PROCESSING ============
@@ -464,14 +432,12 @@ process_received() {
 
     log "Authorized SMS from $(sanitize_log "$phone")"
 
-    if ! check_rate_limit "$norm"; then
-        log "RATE LIMIT: $(sanitize_log "$phone")"
-        cleanup_sms_file "$file"
-        return 0
+    local body=""
+    if ! body=$(decode_sms_body); then
+        body=""
     fi
 
-    local body command="" line
-    body=$(decode_sms_body)
+    local command="" line
     while IFS= read -r line; do
         if [[ "$line" == *"$COMMAND_CHAR"* ]]; then
             command="${line#*"$COMMAND_CHAR"}"
@@ -482,18 +448,39 @@ process_received() {
     command="${command%"${command##*[![:space:]]}"}"
 
     if [[ -z "$command" ]]; then
-        log "WARN: no command after '$COMMAND_CHAR' from $(sanitize_log "$phone")"
+        log "WARN: no command in SMS from $(sanitize_log "$phone")"
         cleanup_sms_file "$file"
         return 0
     fi
 
-    local output exec_rc=0
-    output=$(execute_command "$command" "$phone" 2>&1) || exec_rc=$?
-
-    if (( exec_rc == 2 )); then
+    if ! check_rate_limit "$norm"; then
+        log "RATE LIMIT: $(sanitize_log "$phone")"
         cleanup_sms_file "$file"
         return 0
     fi
+
+    if [[ "$COMMAND_MODE" == "LIST" ]]; then
+        local found=0 c
+        for c in "${ALLOWED_COMMANDS[@]}"; do
+            if [[ "$c" == "$command" ]]; then found=1; break; fi
+        done
+        if (( !found )); then
+            log "SECURITY: blocked command '$(sanitize_log "$command")' from $(sanitize_log "$phone")"
+            cleanup_sms_file "$file"
+            return 0
+        fi
+    fi
+
+    local output exit_code=0
+    output=$(safe_execute "$command" 2>&1) || exit_code=$?
+
+    log_command "$phone" "$command" "$output"
+
+    if [[ "$SEND_BACK_REPORT" == "YES" ]]; then
+        local sms_out="$output"
+        if (( ${#sms_out} > MAX_SMS_LENGTH )); then
+            sms_out="${sms_out:0:$MAX_SMS_LENGTH}... [truncated]"
+        fi
         if send_sms "$phone" "$sms_out"; then
             log "Reply sent to $(sanitize_log "$phone") (${#sms_out} chars)"
         else
@@ -540,10 +527,6 @@ case "$status" in
             log "ERROR: processing failed for $file"
             exit 1
         fi
-        ;;
-    *)
-        log "Skipped status: $(sanitize_log "$status")"
-        exit 0
         ;;
 esac
 
