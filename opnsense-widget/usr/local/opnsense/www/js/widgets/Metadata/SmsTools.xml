@@ -1,0 +1,11 @@
+<metadata>
+    <smstools>
+        <filename>SmsTools.js</filename>
+        <endpoints>
+            <endpoint>/api/smstools/service/*</endpoint>
+        </endpoints>
+        <translations>
+            <title>SMS Tools (Last 10)</title>
+        </translations>
+    </smstools>
+</metadata>

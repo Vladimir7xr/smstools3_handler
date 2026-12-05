@@ -1,0 +1,8 @@
+<acl>
+    <page-dashboard-smstools>
+        <name>Dashboard: SMS Tools Widget</name>
+        <patterns>
+            <pattern>api/smstools/*</pattern>
+        </patterns>
+    </page-dashboard-smstools>
+</acl>
