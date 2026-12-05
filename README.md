@@ -189,6 +189,8 @@ Server (SMS reply): `15:32:45 up 45 days, 3:21, 1 user, load average: 0.08, 0.03
 
 The repository also includes an optional Dashboard Widget for OPNsense that provides a graphical way to monitor incoming SMS messages and the GSM modem status directly from the OPNsense WebGUI — useful when you want a quick visual check without opening a shell.
 
+![OPNsense Dashboard Widget preview](docs/widget-preview.png)
+
 ### Features
 
 - Displays the 10 most recent incoming SMS messages (parsed from `/var/tmp/sms.log`).
