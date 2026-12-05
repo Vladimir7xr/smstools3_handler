@@ -13,6 +13,7 @@ A set of scripts for executing commands on a server via SMS messages. Solution f
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Usage](#usage)
+- [OPNsense Dashboard Widget](#opnsense-dashboard-widget)
 - [Security](#security)
 - [Logging](#logging)
 - [Two Script Versions](#two-script-versions)
@@ -29,6 +30,7 @@ A set of scripts for executing commands on a server via SMS messages. Solution f
 - Execute commands on a server via SMS
 - Automatic response with command execution results
 - UCS2 encoding support for Cyrillic and other alphabets
+- OPNsense Dashboard Widget for visual monitoring of SMS and modem status
 
 ### Security and Reliability
 
@@ -54,6 +56,7 @@ A set of scripts for executing commands on a server via SMS messages. Solution f
 - **iconv** — for proper UCS2 message handling
 - **gzip** — for log archive compression
 - **timeout** — for command execution time limiting
+- **OPNsense 24.x+** — required only if you plan to use the OPNsense Dashboard Widget (see [`opnsense-widget/README.md`](https://github.com/Vladimir7xr/smstools3_handler/blob/main/opnsense-widget/README.md))
 
 ---
 
@@ -91,6 +94,8 @@ For **Perl** version:
 ```
 eventhandler = /usr/local/bin/sms_event.pl
 ```
+
+**Note:** If you plan to use the OPNsense Dashboard Widget, you will additionally need to enable modem statistics (`stats`, `stats_interval`, `report_device_details`) in `/etc/smsd.conf`. The exact configuration is described in [`opnsense-widget/README.md`](https://github.com/Vladimir7xr/smstools3_handler/blob/main/opnsense-widget/README.md).
 
 ### Place the Scripts
 
@@ -180,6 +185,38 @@ Server (SMS reply): `15:32:45 up 45 days, 3:21, 1 user, load average: 0.08, 0.03
 
 ---
 
+## OPNsense Dashboard Widget
+
+The repository also includes an optional Dashboard Widget for OPNsense that provides a graphical way to monitor incoming SMS messages and the GSM modem status directly from the OPNsense WebGUI — useful when you want a quick visual check without opening a shell.
+
+### Features
+
+- Displays the 10 most recent incoming SMS messages (parsed from `/var/tmp/sms.log`).
+- Shows real-time modem model, state (Idle / Receiving / Sending) and GSM signal strength (visual bars, percentage, dBm, quality rating) from `/var/log/smsd_stats/status`.
+- Auto-refreshes every 10 seconds.
+- Built-in XSS protection and full compatibility with the OPNsense dark theme.
+
+### Prerequisites
+
+- `smstools3` installed and configured with `smstools3_handler` (either `sms_event.sh` or `sms_event.pl`).
+- Modem statistics enabled in `/etc/smsd.conf` (`stats`, `stats_interval`, `report_device_details`) — see [`opnsense-widget/README.md`](https://github.com/Vladimir7xr/smstools3_handler/blob/main/opnsense-widget/README.md) for the exact configuration.
+
+### Install (short version)
+
+1. Connect to your OPNsense router via SSH as `root`.
+2. Clone the repository and run the installation script:
+   ```bash
+   git clone https://github.com/Vladimir7xr/smstools3_handler.git
+   cd smstools3_handler/opnsense-widget
+   sh install.sh
+3. Log out of the OPNsense WebGUI and log back in (required to reload ACL permissions).
+4. Go to Lobby → Dashboard, click Add widget (+), and select SMS Tools (Last 10).
+
+### Uninstall
+
+1. cd smstools3_handler/opnsense-widget
+2. sh uninstall.sh
+
 ## SECURITY
 
 ### Critical Security Measures
@@ -235,6 +272,12 @@ The repository contains two scripts with identical functionality:
 - **SMS not being processed**: Check settings in `/etc/smsd.conf`.
 - **No reply**: Ensure `SEND_BACK_REPORT="YES"` and the modem is working.
 - **Incorrect encoding**: Install `iconv` for UCS2 support.
+
+### OPNsense Widget Issues
+
+- **Widget is not in the "Add widget" list**: make sure the installation script ran without errors, then log out of the OPNsense WebGUI and log back in — the widget registers itself into the ACL menu on login.
+- **Widget is present but SMS list is empty**: check that `/var/tmp/sms.log` exists and contains incoming messages, and that the `smstools` user (or the user OPNsense runs PHP as) has read access to it.
+- **Modem block shows "N/A" / no signal**: modem statistics are not enabled or `smsd` has not refreshed them yet. Verify that `stats`, `stats_interval` and `report_device_details` are set in `/etc/smsd.conf`, restart `smsd` (`service smsd restart`), and wait up to `stats_interval` seconds.
 
 ---
 
