@@ -2,6 +2,8 @@
 
 A lightweight Dashboard widget for **OPNsense** that displays the last 10 incoming SMS messages along with real-time GSM modem status and signal strength (tested with Huawei E1550).
 
+![OPNsense Dashboard Widget preview](docs/widget-preview.png)
+
 ## Features
 
 - Displays the **10 most recent incoming SMS messages** (newest on top) parsed from `/var/tmp/sms.log`.
