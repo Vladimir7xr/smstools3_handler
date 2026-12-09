@@ -1,7 +1,7 @@
 export default class SmsTools extends BaseTableWidget {
     constructor(config) {
         super(config);
-        this.tickTimeout = 10000;
+        this.tickTimeout = 10;
     }
 
     getGridOptions() {
