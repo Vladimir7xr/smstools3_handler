@@ -33,7 +33,7 @@ sent = /var/spool/sms/sent
 autosplit = 3
 eventhandler = /usr/local/bin/sms_event.pl
 stats = /var/log/smsd_stats
-stats_interval = 30
+stats_interval = 31536000
 
 [Huawei_E1550]
 device = /dev/cuaU0.0
