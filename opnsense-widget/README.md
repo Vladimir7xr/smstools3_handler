@@ -59,7 +59,7 @@ service smsd restart
 2. Clone the repository and run the installation script:
 
 ```sh
-git clone https://github.com
+git clone https://github.com/Vladimir7xr/smstools3_handler.git
 cd smstools3_handler/opnsense-widget
 sh install.sh
 ```
