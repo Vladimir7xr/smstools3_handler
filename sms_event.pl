@@ -9,9 +9,19 @@ use Sys::Hostname qw(hostname);
 use Encode qw(decode FB_CROAK);
 use Fcntl qw(O_RDWR O_CREAT LOCK_EX);
 
+umask(0027);
+
 # ============ CONFIGURATION ============
 my @ALLOW_PHONES = ("79991234567", "79991234568");
 my $COMMAND_CHAR = "#";
+
+my $COMMAND_SECRET = '';
+if (open(my $sf, '<', '/usr/local/etc/smsd.secret')) {
+    $COMMAND_SECRET = <$sf> // '';
+    close $sf;
+    $COMMAND_SECRET =~ s/^\s+|\s+$//g;
+}
+
 my $SEND_BACK_REPORT = "YES";
 my $MAX_SMS_LENGTH = 900;
 my $MAX_LOG_LENGTH = 2000;
@@ -27,9 +37,9 @@ my @ALLOWED_COMMANDS = ();
 @ALLOWED_COMMANDS = ("date", "uptime", "reboot");
 
 my $RATE_DIR = "/var/tmp/sms_rate";
-my $RATE_MAX = 20;  #Max_Coommands
-my $RATE_WINDOW = 3600;  #Within_Seconds
-my $RATE_MIN_INTERVAL = 2;  #Not_More_Than_1_Command_Per_Seconds
+my $RATE_MAX = 20;         # max commands
+my $RATE_WINDOW = 3600;    # within seconds
+my $RATE_MIN_INTERVAL = 2; # not more than 1 command per N seconds
 
 my $SMS_LOG = "/var/tmp/sms.log";
 my $CTRL_LOG = "/var/log/smsctrl.log";
@@ -118,6 +128,13 @@ sub rotate_logs {
     if (open(my $fh, '>', $logfile)) { close $fh; }
     else { log_message("ERROR: truncate failed: $!"); close $lock; return; }
 
+    # Defense-in-depth: re-apply owner/group/mode after truncation in case
+    # rotation is ever changed to unlink+create.
+    my $gid  = ($logfile eq $SMS_LOG) ? getgrnam('wwwonly') : getgrnam('wheel');
+    my $mode = ($logfile eq $SMS_LOG) ? 0640 : 0600;
+    chown(0, $gid, $logfile) if defined $gid;
+    chmod($mode, $logfile);
+
     cleanup_old_backups($logfile);
     close $lock;
 }
@@ -181,6 +198,14 @@ sub decode_ucs2 {
     return defined $out ? $out : undef;
 }
 
+sub redact_secret {
+    my ($s) = @_;
+    return $s unless defined $s && length $s;
+    return $s unless length $COMMAND_SECRET;
+    $s =~ s/\Q$COMMAND_SECRET\E/[SECRET-REDACTED]/g;
+    return $s;
+}
+
 sub log_sms {
     my ($r) = @_;
     my $ts = strftime("%b %d %Y %H:%M:%S", localtime);
@@ -190,7 +215,11 @@ sub log_sms {
     print $fh "From: " . sanitize_log($r->{sender}) . "\n" if length $r->{sender};
     print $fh sanitize_log($_) . "\n" for @{$r->{headers}};
 
-    my $body = $r->{body};
+    # Redact command secret from body before writing to the world-readable
+    # (wwwonly-readable) log, otherwise wwwonly can read the secret and use
+    # it to spoof root commands via SMS.
+    my $body = redact_secret($r->{body} // '');
+
     if (length $body) {
         print $fh "\nMessage body:\n";
         if ($r->{is_ucs2}) {
@@ -405,9 +434,22 @@ sub process_received {
     log_message("Authorized SMS from " . sanitize_log($phone));
 
     my $command = '';
-    if ($r->{body} =~ /\Q$COMMAND_CHAR\E([^\n]+)/) {
-        $command = $1;
-        $command =~ s/^\s+|\s+$//g;
+    if (length $COMMAND_SECRET) {
+        if ($r->{body} =~ /\Q$COMMAND_CHAR\E\s*(\S+)\s+(\S.*?)\s*$/s
+            && $1 eq $COMMAND_SECRET) {
+            $command = $2;
+        } else {
+            log_message("SECURITY: bad/missing command secret from " . sanitize_log($phone));
+            cleanup_sms_file($file);
+            return 1;
+        }
+    } else {
+        # Fallback: no secret configured, legacy format. Accepts any authorized
+        # number; only safe if you accept spoofing risk.
+        if ($r->{body} =~ /\Q$COMMAND_CHAR\E([^\n]+)/) {
+            $command = $1;
+            $command =~ s/^\s+|\s+$//g;
+        }
     }
 
     if (!length $command) {
@@ -438,6 +480,9 @@ sub process_received {
     } else {
         $output = safe_execute($command);
     }
+
+    # Redact secret if a command happens to output it (e.g. `env` in ALL mode).
+    $output = redact_secret($output) if defined $output;
 
     my $ts = strftime("%b %d %Y %H:%M:%S", localtime);
     my $log_out = $output;
@@ -472,6 +517,24 @@ sub process_received {
 
 # ============ MAIN ============
 make_path(dirname($SMS_LOG), dirname($CTRL_LOG), dirname($COMMAND_LOG));
+
+# Create logs with correct owner/group/mode BEFORE any write.
+# open('>>') in log_sms() would otherwise create them with umask-only perms,
+# which gives root:wheel 0640 and wwwonly cannot read sms.log.
+my $wwwonly_gid = getgrnam('wwwonly');
+my $wheel_gid   = getgrnam('wheel');
+
+for my $logfile ($SMS_LOG, $CTRL_LOG, $COMMAND_LOG) {
+    sysopen(my $fh, $logfile, O_RDWR | O_CREAT, 0600) or next;
+    close $fh;
+    if ($logfile eq $SMS_LOG && defined $wwwonly_gid) {
+        chown(0, $wwwonly_gid, $logfile);   # root:wwwonly
+        chmod(0640, $logfile);
+    } elsif (defined $wheel_gid) {
+        chown(0, $wheel_gid, $logfile);     # root:wheel
+        chmod(0600, $logfile);
+    }
+}
 
 rotate_logs($CTRL_LOG);
 rotate_logs($COMMAND_LOG);
