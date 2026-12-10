@@ -1,12 +1,12 @@
 # smstools3_handler
 
-**SMS handler for work with SMS Server Tools 3 (smstools3)**
+**SMS handler for work with SMS Server Tools 3 (`smstools3`)**
 
 A set of scripts for executing commands on a server via SMS messages. Solution for basic monitoring and management when SSH or internet access is unavailable (e.g., during network failures).
 
 ---
 
-## TABLE OF CONTENTS
+## Table of Contents
 
 - [Features](#features)
 - [Requirements](#requirements)
@@ -23,7 +23,7 @@ A set of scripts for executing commands on a server via SMS messages. Solution f
 
 ---
 
-## FEATURES
+## Features
 
 ### Core Functionality
 
@@ -34,175 +34,331 @@ A set of scripts for executing commands on a server via SMS messages. Solution f
 
 ### Security and Reliability
 
-- Two security modes: `"ALL"` (any command) and `"LIST"` (allowed only)
-- Phone number authorization — only trusted numbers
-- Rate limiting per phone number
-- Execution timeouts (60 sec for regular commands, 30 sec for network commands) with process tree cleanup
-- Detailed logging of all operations in three separate logs
-- Automatic log rotation with configurable size and optional compression
+- **Two security modes:** `"ALL"` (any command) and `"LIST"` (allowed only)
+- **Phone number whitelist:** Only trusted numbers can trigger commands
+- **Command secret (Bash & Perl):** Prevents command execution even if the sender ID is spoofed
+- **Secret redaction in logs:** Command secret is replaced with `[SECRET-REDACTED]` in the widget-readable log and in command output
+- **Least-privilege file model:** Widget log is readable only by the web user (`wwwonly` on OPNsense); internal logs are root-only
+- **Resilient log permissions:** Ownership and mode are re-applied on every script run, not just at boot
+- **Rate limiting:** Per-phone-number throttling to prevent flooding
+- **Execution timeouts:** 60 sec for regular commands, 30 sec for network commands, with process tree cleanup
+- **Detailed logging:** All operations recorded in three separate logs
+- **Automatic log rotation:** Configurable size threshold and optional gzip compression
 
 ---
 
-## REQUIREMENTS
+## Requirements
 
 ### Required Software
 
-- **smstools3** (package for working with SMS via modem/GSM module)
+- **smstools3** — Package for working with SMS via modem/GSM module
 - **Bash 4.0+** (for Bash script) or **Perl 5.10+** (for Perl version)
-- **GNU Coreutils** (e.g., `grep`, `cut`, `sed`, `xargs`)
+- **GNU Coreutils** (`grep`, `cut`, `sed`, `xargs`)
 
 ### Optional (Recommended)
 
-- **iconv** — for proper UCS2 message handling
-- **gzip** — for log archive compression
-- **timeout** — for command execution time limiting
-- **OPNsense 24.x+** — required only if you plan to use the OPNsense Dashboard Widget (see [`opnsense-widget/README.md`](https://github.com/Vladimir7xr/smstools3_handler/blob/main/opnsense-widget/README.md))
+- **iconv** — Proper UCS2 message handling
+- **gzip** — Log archive compression
+- **timeout** — Command execution time limiting (required for Bash version; Perl has built-in timeouts)
+- **OPNsense 24.x+** — Required only if you plan to use the OPNsense Dashboard Widget (see [`opnsense-widget/README.md`](https://github.com/Vladimir7xr/smstools3_handler/blob/main/opnsense-widget/README.md))
+- **Privilege separation enabled** on OPNsense (*System → Settings → Administration → Privilege Separation*) — required for the `wwwonly`-based file model described in [Security](#security)
 
 ---
 
-## INSTALLATION
+## Installation
 
-### Install smstools3
+### 1. Install `smstools3`
 
-For **Debian/Ubuntu**:
+**Debian / Ubuntu:**
 ```bash
 sudo apt update
 sudo apt install smstools
 ```
 
-For **CentOS/RHEL**:
+**CentOS / RHEL:**
 ```bash
 sudo yum install smstools
 ```
 
-For **FreeBSD**:
+**FreeBSD / OPNsense:**
 ```bash
 sudo pkg install smstools
 sudo rehash
 ```
 
-### Configure smstools3
+### 2. Configure `smstools3`
 
-Add or modify the following line of your `/etc/smsd.conf`:
+Add or modify the `eventhandler` line in `/etc/smsd.conf`:
 
-For **Bash** version:
-```
-eventhandler = /usr/local/bin/sms_event.sh
-```
-
-For **Perl** version:
-```
+**Perl version (recommended):**
+```ini
 eventhandler = /usr/local/bin/sms_event.pl
 ```
 
-**Note:** If you plan to use the OPNsense Dashboard Widget, you will additionally need to enable modem statistics (`stats`, `stats_interval`, `report_device_details`) in `/etc/smsd.conf`. The exact configuration is described in [`opnsense-widget/README.md`](https://github.com/Vladimir7xr/smstools3_handler/blob/main/opnsense-widget/README.md).
-
-### Place the Scripts
-
-Clone the repository or copy the files:
-```bash
-sudo cp sms_event.sh /usr/local/bin/
-sudo chmod +x /usr/local/bin/sms_event.sh
+**Bash version:**
+```ini
+eventhandler = /usr/local/bin/sms_event.sh
 ```
 
-For the **Perl** version:
+> **Note:** If you plan to use the OPNsense Dashboard Widget, you will additionally need to enable modem statistics (`stats`, `stats_interval`, `report_device_details`) in `/etc/smsd.conf`. The exact configuration is described in [`opnsense-widget/README.md`](https://github.com/Vladimir7xr/smstools3_handler/blob/main/opnsense-widget/README.md).
+
+### 3. Place the Scripts
+
+**Perl version (recommended):**
 ```bash
 sudo cp sms_event.pl /usr/local/bin/
-sudo chmod +x /usr/local/bin/sms_event.pl
+sudo chown root:wheel /usr/local/bin/sms_event.pl
+sudo chmod 0700 /usr/local/bin/sms_event.pl
 ```
 
-Create necessary directories:
+**Bash version:**
 ```bash
-sudo mkdir -p /var/log/ /var/tmp
+sudo cp sms_event.sh /usr/local/bin/
+sudo chown root:wheel /usr/local/bin/sms_event.sh
+sudo chmod 0700 /usr/local/bin/sms_event.sh
 ```
 
-### Set Permissions
+> **Ownership Note:** `0700 root:wheel` is correct when the eventhandler runs as `root` (OPNsense with `smsd -uroot -gwheel`, or any Linux with root eventhandler). On generic Linux where `smstools` runs as the `smstools` user, use `chown smstools:smstools` and keep `chmod 0700`.
 
-Ensure that the script runs under the `smstools` user:
+### 4. Set Permissions
+
+Both scripts write to three log files. Their ownership and mode depend on the deployment:
+
+| Path | OPNsense (`Owner:Group`) | Generic Linux (`Owner:Group`) | Mode | Who Reads |
+| :--- | :--- | :--- | :--- | :--- |
+| `/var/tmp/sms.log` | `root:wwwonly` | `smstools:smstools` | `0640` | `root` + `wwwonly` (widget) |
+| `/var/log/smsctrl.log` | `root:wheel` | `smstools:smstools` | `0600` | `root` only |
+| `/var/log/sms_commands.log` | `root:wheel` | `smstools:smstools` | `0600` | `root` only |
+| `/var/tmp/sms_rate` | `root:wheel` | `smstools:smstools` | `0700` | `root` only |
+| `/var/log/smsd_stats` | `root:wwwonly` | — | `0750` | `root` + `wwwonly` (widget) |
+
+Both scripts apply these permissions on every run (`init` block at the top of the file). You can set them by hand once as well:
+
+**OPNsense:**
 ```bash
-sudo chown smstools:smstools /usr/local/bin/sms_event.sh
+sudo mkdir -p /var/tmp/sms_rate
+sudo touch /var/tmp/sms.log /var/log/smsctrl.log /var/log/sms_commands.log
+sudo chown root:wwwonly /var/tmp/sms.log
+sudo chmod 0640 /var/tmp/sms.log
+sudo chown root:wheel /var/log/smsctrl.log /var/log/sms_commands.log
+sudo chmod 0600 /var/log/smsctrl.log /var/log/sms_commands.log
+sudo chown root:wheel /var/tmp/sms_rate
+sudo chmod 0700 /var/tmp/sms_rate
+```
+
+**Linux:**
+```bash
+sudo mkdir -p /var/tmp/sms_rate
+sudo touch /var/tmp/sms.log /var/log/smsctrl.log /var/log/sms_commands.log
+sudo chown smstools:smstools /var/tmp/sms.log /var/log/smsctrl.log /var/log/sms_commands.log /var/tmp/sms_rate
+sudo chmod 0640 /var/tmp/sms.log
+sudo chmod 0600 /var/log/smsctrl.log /var/log/sms_commands.log
+sudo chmod 0700 /var/tmp/sms_rate
+```
+
+> **Warning:** Do **not** use `chmod 644` on `/var/tmp/sms.log`. That makes SMS content world-readable to every local process and defeats the entire permission model. `0640` with group ownership by the web user is the correct combination.
+
+### 5. Create Command Secret
+
+Both versions support an optional shared secret. Without it, any SMS that passes the phone whitelist can execute a command—and sender ID spoofing is trivial in GSM networks. Add the secret:
+
+```bash
+sudo mkdir -p /usr/local/etc
+head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > /usr/local/etc/smsd.secret
+echo >> /usr/local/etc/smsd.secret
+sudo chown root:wheel /usr/local/etc/smsd.secret
+sudo chmod 0600 /usr/local/etc/smsd.secret
+```
+
+- **Backup tip:** Store the secret in a password manager. Back it up there, **not** in the OPNsense config backup (`/conf` is included in cloud backups, and the secret would leak).
+- **Fallback behavior:** If the file is missing, both scripts fall back to legacy mode (no secret required).
+- **Redaction:** The secret is redacted from the widget-readable log (`[SECRET-REDACTED]`), so a compromised web user cannot read it from `/var/tmp/sms.log`. It is also redacted from command output before it is written to `sms_commands.log` or sent back via SMS.
+
+### 6. OPNsense Boot Hook (Recommended)
+
+On OPNsense, `/var/tmp` is a `tmpfs` and is cleared on reboot. Without a boot hook, the first SMS after reboot creates `/var/tmp/sms.log` with the process umask, not the intended `root:wwwonly 0640`. The scripts self-heal on every run, but a hook closes the window between boot and the first SMS.
+
+Install `/usr/local/bin/smsd-init.sh` and the wrapper `/usr/local/etc/rc.syshook.d/early/50-smsd-init` (both ship in `opnsense-widget/`). The wrapper must be a one-line shell script:
+
+```sh
+#!/bin/sh
+/usr/local/bin/smsd-init.sh
+```
+
+Verify after installation:
+```bash
+ls -la /usr/local/etc/rc.syshook.d/early/50-smsd-init
+ls -la /usr/local/bin/smsd-init.sh
+sh /usr/local/bin/smsd-init.sh    # should print: OK
+```
+
+To test without rebooting:
+```bash
+stat -f '%Sp %Su:%Sg %N' /var/tmp/sms.log /var/log/smsctrl.log /var/log/sms_commands.log /var/tmp/sms_rate /var/log/smsd_stats
+```
+
+Expected on OPNsense:
+```text
+-rw-r----- root:wwwonly /var/tmp/sms.log
+-rw------- root:wheel   /var/log/smsctrl.log
+-rw------- root:wheel   /var/log/sms_commands.log
+drwx------ root:wheel   /var/tmp/sms_rate
+drwxr-x--- root:wwwonly /var/log/smsd_stats
 ```
 
 ---
 
-## CONFIGURATION
+## Configuration
 
-### Main Parameters (edit at the top of the script)
+### Main Parameters (Edit at the Top of the Script)
 
-- **Allowed Phone Numbers**: Only these numbers can send commands:
-    ```bash
-    readonly ALLOW_PHONES=("79991234567" "79991234568")
-    ```
+Both versions expose the same parameters. Syntax differs: Bash uses `readonly VAR=...`, Perl uses `my $VAR = ...`. Examples below are given in Bash form; the Perl file is structurally identical.
 
-- **Command Mode**:
-    - Mode `"ALL"`: Any commands (for trusted administrators only)
-    - Mode `"LIST"`: Only allowed commands (recommended)
-    ```bash
-    COMMAND_MODE="LIST"
-    ALLOWED_COMMANDS=("date" "uptime" "df -h" "systemctl status sshd" "ping -c 3 8.8.8.8" "/root/scripts/backup.sh")
-    ```
+#### Allowed Phone Numbers
+Only these numbers can send commands:
+```bash
+readonly ALLOW_PHONES=("79991234567" "79991234568")
+```
 
-- **Other Important Settings**:
-    ```bash
-    COMMAND_CHAR="#"   # Character preceding the command in SMS
-    SEND_BACK_REPORT="YES"   # Whether to send back a result report
-    MAX_SMS_LENGTH=900   # Max length of reply SMS (characters)
-	MAX_LOG_LENGTH=2000  # The maximum number of characters to log from the beginning of the command output.
-	SENDSMS="/usr/local/bin/sendsms"  # PATH TO sendsms
-	MAX_LOG_SIZE_KB=512  # The maximum log file size after which rotation begins (kilobytes)
-	LOG_BACKUP_COUNT=7  # Total number of archive copies
-	USE_GZIP="NO"  # Whether to use GZIP for archive copies compression (recommended to set to "NO" when using ZFS filesystem)
-	RATE_DIR="/var/tmp/sms_rate"   # Directory for storing rate limit timestamps
-	RATE_MAX=20                    # Maximum commands allowed within RATE_WINDOW
-	RATE_WINDOW=3600               # Time window in seconds (e.g., 3600 = 1 hour)
-	RATE_MIN_INTERVAL=2            # Minimum seconds between consecutive commands
-    ```
+#### Command Secret
+Shared secret required in front of every command. Loaded from `/usr/local/etc/smsd.secret`. Leave empty to disable (legacy mode — not recommended):
+```bash
+readonly SECRET_FILE="/usr/local/etc/smsd.secret"
+COMMAND_SECRET=""
+if [[ -r "$SECRET_FILE" ]]; then
+    COMMAND_SECRET=$(head -1 "$SECRET_FILE" 2>/dev/null | tr -d '
+' || true)
+    # trim leading/trailing whitespace
+    COMMAND_SECRET="${COMMAND_SECRET#"${COMMAND_SECRET%%[![:space:]]*}"}"
+    COMMAND_SECRET="${COMMAND_SECRET%"${COMMAND_SECRET##*[![:space:]]}"}"
+fi
+```
+
+#### Command Mode
+- **Mode `"ALL"`:** Any commands (for trusted administrators only)
+- **Mode `"LIST"`:** Only allowed commands (recommended)
+
+```bash
+readonly COMMAND_MODE="LIST"
+ALLOWED_COMMANDS=("date" "uptime" "reboot")
+```
+
+> **Important:** In `LIST` mode a command must match an entry **exactly** — no arguments, no pipes, no shell metacharacters. If you need arguments (`df -h`, `ping -c 3 8.8.8.8`), add the whole string to the array. Do **not** add shells or interpreters (`sh`, `bash`, `perl`, `python`) — that defeats the whole point of `LIST` mode.
+
+#### Other Important Settings
+```bash
+readonly COMMAND_CHAR="#"          # Character preceding the command in SMS
+readonly SEND_BACK_REPORT="YES"    # Whether to send back a result report
+readonly MAX_SMS_LENGTH=900        # Max length of reply SMS (characters)
+readonly MAX_LOG_LENGTH=2000       # Max characters logged from command output
+readonly SENDSMS="/usr/local/bin/sendsms"
+readonly MAX_LOG_SIZE_KB=512       # Rotation threshold (KB)
+readonly LOG_BACKUP_COUNT=7        # Number of archive copies
+readonly USE_GZIP="NO"             # Gzip archive compression (set NO on ZFS)
+readonly MAX_OUTPUT_BYTES=65536    # Hard cap on captured command output
+readonly MAX_CMD_TIMEOUT=60        # Seconds before a regular command is killed
+readonly NET_CMD_TIMEOUT=30        # Seconds before a network command is killed
+readonly RATE_DIR="/var/tmp/sms_rate"
+readonly RATE_MAX=20               # Max commands within RATE_WINDOW
+readonly RATE_WINDOW=3600          # Time window in seconds
+readonly RATE_MIN_INTERVAL=2       # Min seconds between consecutive commands
+```
+
+### Umask
+
+Both scripts set `umask 0027` at the top. This ensures that if a log file is deleted and recreated at runtime (outside the `init` block), it is created as `0640` instead of `0644`. The `init` block overrides this with the correct owner/group where needed.
+
+### Log Paths
+
+| Variable | Path |
+| :--- | :--- |
+| `SMS_LOG` | `/var/tmp/sms.log` |
+| `CTRL_LOG` | `/var/log/smsctrl.log` |
+| `COMMAND_LOG` | `/var/log/sms_commands.log` |
+| `RATE_DIR` | `/var/tmp/sms_rate` |
+| `SECRET_FILE` | `/usr/local/etc/smsd.secret` |
+
+The scripts create these paths if missing and apply the correct permissions on every run. See [Set Permissions](#4-set-permissions) for the expected ownership/mode.
 
 ---
 
-## USAGE
+## Usage
 
 ### SMS Command Format
 
-The command format for SMS is as follows:
+**With command secret (recommended, both versions):**
+```text
+#<secret> <command_to_execute>
 ```
-#command_to_execute
+
+**Legacy format (secret not configured):**
+```text
+#<command_to_execute>
 ```
 
-#### Example Commands:
+The script looks for `#` in the message body, then reads the first whitespace-separated token. If `COMMAND_SECRET` is non-empty, that token must equal the secret, and everything after it is the command. If `COMMAND_SECRET` is empty, the whole remainder of the line is the command.
 
-- **Check server time**: `#date`
-- **System load**: `#uptime`
-- **Disk space**: `#df -h`
-- **Restart service**: `#systemctl restart nginx`
-- **Network check**: `#ping -c 3 google.com`
-- **Online users**: `#who`
+> **Note:** There must be a space between the secret and the command: `#MySecret date` works, `#MySecretdate` does not.
 
-#### Example Dialogue
+### Example Commands
 
-You (SMS): `#uptime`  
-Server (SMS reply): `15:32:45 up 45 days, 3:21, 1 user, load average: 0.08, 0.03, 0.01`
+**With secret (assuming secret is `MySecret123`):**
+
+| Action | SMS Command | Prerequisite |
+| :--- | :--- | :--- |
+| Check server time | `#MySecret123 date` | Included by default |
+| System load | `#MySecret123 uptime` | Included by default |
+| Reboot | `#MySecret123 reboot` | Included by default |
+| Disk space | `#MySecret123 df -h` | Add `"df -h"` to `ALLOWED_COMMANDS` first |
+| Restart service | `#MySecret123 systemctl restart nginx` | Add `"systemctl restart nginx"` to `ALLOWED_COMMANDS` first |
+| Network check | `#MySecret123 ping -c 3 google.com` | Add `"ping -c 3 google.com"` to `ALLOWED_COMMANDS` first |
+
+**Legacy (no secret — any authorized number can execute):**
+- `#date`
+- `#uptime`
+
+### Example Dialogue
+
+> **You (SMS):** `#MySecret123 uptime`  
+> **Server (SMS reply):** `15:32:45 up 45 days, 3:21, 1 user, load average: 0.08, 0.03, 0.01`
+
+### What Gets Logged
+
+For every accepted command the script writes:
+
+- **`/var/tmp/sms.log`** — Sender, headers, body with the secret redacted (`#[SECRET-REDACTED] date`). Readable by the web user if `wwwonly` model is used.
+- **`/var/log/sms_commands.log`** — Full command and its output (up to `MAX_LOG_LENGTH` chars, with the secret redacted if a command happened to print it). Root-only.
+- **`/var/log/smsctrl.log`** — Control flow: authorization, rate limit, blocked commands, errors. Root-only.
+
+For rejected messages (unknown sender, bad secret, blocked command, rate limit), only `smsctrl.log` gets a line; the SMS is not answered and `sms.log` shows the raw body (with secret redacted).
+
+### UCS2 Messages
+
+If the message body contains non-ASCII characters, the modem may encode it as UCS2 (`Alphabet: UCS2` in the header). Command parsing operates on the decoded body, so Cyrillic in the *text* of a message does not break command execution—but the `#` and the command itself must be ASCII. If the parser cannot decode the body, the command is rejected and the body is hex-dumped into `sms.log`.
 
 ---
 
 ## OPNsense Dashboard Widget
 
-The repository also includes an optional Dashboard Widget for OPNsense that provides a graphical way to monitor incoming SMS messages and the GSM modem status directly from the OPNsense WebGUI — useful when you want a quick visual check without opening a shell.
+The repository also includes an optional Dashboard Widget for OPNsense that provides a graphical way to monitor incoming SMS messages and the GSM modem status directly from the OPNsense WebGUI—useful when you want a quick visual check without opening a shell.
 
 ![OPNsense Dashboard Widget preview](docs/widget-preview.png)
 
 ### Features
 
 - Displays the 10 most recent incoming SMS messages (parsed from `/var/tmp/sms.log`).
-- Shows real-time modem model, state (Idle / Receiving / Sending) and GSM signal strength (visual bars, percentage, dBm, quality rating) from `/var/log/smsd_stats/status`.
-- Built-in XSS protection and full compatibility with the OPNsense dark theme (cicada).
+- Shows real-time modem model, state (`Idle` / `Receiving` / `Sending`), and GSM signal strength (visual bars, percentage, dBm, quality rating) from `/var/log/smsd_stats/status`.
+- Auto-refreshes every 10 seconds.
+- Built-in XSS protection and full compatibility with the OPNsense dark theme.
 
 ### Prerequisites
 
 - `smstools3` installed and configured with `smstools3_handler` (either `sms_event.sh` or `sms_event.pl`).
 - Modem statistics enabled in `/etc/smsd.conf` (`stats`, `stats_interval`, `report_device_details`) — see [`opnsense-widget/README.md`](https://github.com/Vladimir7xr/smstools3_handler/blob/main/opnsense-widget/README.md) for the exact configuration.
+- **Privilege separation enabled** (*System → Settings → Administration → Privilege Separation*). The widget reads files as `wwwonly`; without this user the permission model does not apply.
+- Correct file permissions on `/var/tmp/sms.log` (`root:wwwonly 0640`) and `/var/log/smsd_stats` (`root:wwwonly 0750`). The installation script sets these.
 
-### Install (short version)
+### Install (Short Version)
 
 1. Connect to your OPNsense router via SSH as `root`.
 2. Clone the repository and run the installation script:
@@ -210,85 +366,217 @@ The repository also includes an optional Dashboard Widget for OPNsense that prov
    git clone https://github.com/Vladimir7xr/smstools3_handler.git
    cd smstools3_handler/opnsense-widget
    sh install.sh
+   ```
 3. Log out of the OPNsense WebGUI and log back in (required to reload ACL permissions).
-4. Go to Lobby → Dashboard, click Add widget (+), and select SMS Tools (Last 10).
+4. Go to **Lobby → Dashboard**, click **Add widget (+)**, and select **SMS Tools (Last 10)**.
+5. Verify permissions:
+   ```bash
+   stat -f '%Sp %Su:%Sg %N' /var/tmp/sms.log /var/log/smsctrl.log /var/log/sms_commands.log /var/log/smsd_stats /var/tmp/sms_rate
+   ```
+   Expected:
+   ```text
+   -rw-r----- root:wwwonly /var/tmp/sms.log
+   -rw------- root:wheel   /var/log/smsctrl.log
+   -rw------- root:wheel   /var/log/sms_commands.log
+   drwxr-x--- root:wwwonly /var/log/smsd_stats
+   drwx------ root:wheel   /var/tmp/sms_rate
+   ```
 
 ### Uninstall
 
-1. cd smstools3_handler/opnsense-widget
-2. sh uninstall.sh
+```bash
+cd smstools3_handler/opnsense-widget
+sh uninstall.sh
+```
 
-## SECURITY
+The uninstall script removes widget files and hook scripts, but does **not** delete logs, rate-limit state, or `/usr/local/etc/smsd.secret`—those are yours. It also does not revert permissions on the log files. The uninstall script prints the exact `rm` commands for manual cleanup.
 
-### Critical Security Measures
+### Security Note
 
-- **Phone number whitelist**: Only specified numbers can control the server.
-- **Rate limiting**: Limits command frequency per phone number to prevent flooding and SMS balance drain.
-- **Two access modes**:
-    - **LIST** (recommended): Only predefined safe commands.
-    - **ALL** (administrative): Executes any command directly without filtering (use with extreme caution).
-- **Logging**: All actions are logged in `/var/log/sms_commands.log` and `/var/log/smsctrl.log`.
+The widget displays the message body as-is (after the secret is redacted by the handler). The body is read from `/var/tmp/sms.log` by `wwwonly`. If the OPNsense web interface is compromised, an attacker with `wwwonly` access can read all SMS content, including authorization codes. This is a deliberate trade-off of this project—see [Security](#security) for the full threat model. The widget's `escapeHtml()` protects against XSS in the render path, but has no effect on a direct file read via shell.
 
----
-
-## LOGGING
-
-The script maintains three types of logs:
-
-| Log File                | Purpose                        | Rotation                     |
-|-------------------------|--------------------------------|------------------------------|
-| `/var/log/smsctrl.log`   | Main script events             | 512KB + 7 archives           |
-| `/var/log/sms_commands.log` | Detailed command logs        | 512KB + 7 archives           |
-| `/var/tmp/sms.log`       | Raw SMS messages               | 512KB + 7 archives           |
-
-### Viewing logs:
-
-- View executed commands:  
-  ```bash
-  tail -f /var/log/sms_commands.log
-  ```
-- View script system events:  
-  ```bash
-  tail -f /var/log/smsctrl.log
-  ```
+> If you want to eliminate this risk entirely, do not write the message body to `/var/tmp/sms.log`. Instead, surface it to the widget through a `configd` action that runs as `root` and returns a redacted or on-demand version. That change is outside the scope of the current widget.
 
 ---
 
-## TWO SCRIPT VERSIONS
+## Security
 
-The repository contains two scripts with identical functionality:
+### Threat Model
 
-| Version | File              | Advantages                               |
-|---------|-------------------|------------------------------------------|
-| Bash    | `sms_event.sh`     | Better compatibility, fewer dependencies |
-| Perl    | `sms_event.pl`     | Stricter error handling, built-in timeouts |
+- **Primary threat:** **Compromise of the OPNsense web interface** (XSS, RCE in a plugin, PHP vulnerability) or any local process running under the same user as the dashboard. If an attacker obtains that user (`wwwonly` on OPNsense), they can read `/var/tmp/sms.log` directly through a shell—the widget's `escapeHtml()` does not help, because it only protects the render path in the browser. This is the residual risk that file permissions cannot eliminate.
+- **Secondary threat:** **Sender ID spoofing**. In GSM networks, the sender ID can be set to an arbitrary number by the sender, so a phone-number whitelist alone does not prove authenticity. The command secret is the only real defense against spoofed commands.
+
+### Mitigations in Place
+
+- **Phone number whitelist:** Only specified numbers can control the server. Does **not** protect against sender ID spoofing on its own.
+- **Command secret (both versions):** The only real protection against spoofing. Without it, anyone who knows a whitelisted number can execute commands on the list (or any command in `ALL` mode) as `root`.
+- **Secret redaction:**
+  - `/var/tmp/sms.log` contains `[SECRET-REDACTED]` instead of the actual secret, so a compromised web user cannot extract it from the widget-readable log.
+  - `sms_commands.log` and the SMS reply are also redacted, so a command like `env` or `cat /usr/local/etc/smsd.secret` (if added to `ALLOWED_COMMANDS`) will not leak the secret.
+- **Least-privilege file model:**
+  - `/var/tmp/sms.log` — `root:wwwonly 0640` (world-read removed)
+  - Internal logs — `root:wheel 0600` (nobody but `root`)
+  - `/var/tmp/sms_rate` — `root:wheel 0700`
+- **Rate limiting:** Limits command frequency per phone number to prevent flooding and SMS balance drain.
+- **Two access modes:**
+  - **`LIST`** (recommended): Only predefined commands, matched **exactly**. Do not add shells or interpreters (`sh`, `bash`, `perl`, `python`)—that turns `LIST` into `ALL`.
+  - **`ALL`** (administrative): Executes any command directly. In root mode this is equivalent to root RCE via SMS.
+- **Execution timeouts:** With process tree cleanup.
+- **Resilient permissions:** Both scripts re-apply ownership and mode on every run and after each log rotation, so deleting and recreating a log does not silently revert to `0644`.
+
+### Known Limitations
+
+- **Body of SMS is written to `/var/tmp/sms.log`**, which `wwwonly` can read. If an attacker compromises the web interface, they will read all incoming SMS, including authorization codes. The only way to eliminate this entirely is to stop logging message bodies to the `wwwonly`-readable log (and surface them to the widget via a `configd` action instead). This is a deliberate trade-off and is **not** implemented here.
+- **Root execution of the eventhandler** (OPNsense with `smsd -uroot -gwheel`, or generic Linux with root eventhandler) means the command secret is the only barrier between an attacker who knows it and root RCE via SMS. Treat `/usr/local/etc/smsd.secret` as a root credential.
+- **The eventhandler runs unprivileged on generic Linux** (`smstools` user) if you configure `smsd` that way. That reduces blast radius, but also means `reboot`-style commands will not work without `sudo`/`doas` configuration.
+
+### Recommendations
+
+- Enable privilege separation on OPNsense.
+- Keep `COMMAND_MODE="LIST"`. Do not add `reboot` unless you accept the DoS risk of a single spoofed SMS with a leaked secret.
+- Set `USE_GZIP="NO"` on ZFS.
+- Rotate `/usr/local/etc/smsd.secret` periodically and after any suspected leak.
+- Back up `/usr/local/etc/smsd.secret` to a password manager, **not** to the OPNsense config backup (`/conf` is included in cloud backups, and the secret would leak).
+- Run `chmod 0700` on the eventhandler script itself (`/usr/local/bin/sms_event.pl` or `sms_event.sh`).
 
 ---
 
-## TROUBLESHOOTING
+## Logging
+
+Both scripts maintain three logs. Permissions differ by deployment:
+
+| Log File | Purpose | OPNsense (`Owner:Group`) | Linux (`Owner:Group`) | Mode | Rotation |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `/var/tmp/sms.log` | Widget-readable SMS feed | `root:wwwonly` | `smstools:smstools` | `0640` | 512 KB + 7 archives |
+| `/var/log/smsctrl.log` | Main script events | `root:wheel` | `smstools:smstools` | `0600` | 512 KB + 7 archives |
+| `/var/log/sms_commands.log` | Command output | `root:wheel` | `smstools:smstools` | `0600` | 512 KB + 7 archives |
+
+`/var/tmp/sms.log` is the **only** log readable by the web user (on OPNsense with privilege separation). Internal logs (`smsctrl`, `sms_commands`) are root-only and are **not** exposed to the widget.
+
+### Viewing Logs
+
+```bash
+# Command output (root-only)
+tail -f /var/log/sms_commands.log
+
+# Script events (root-only)
+tail -f /var/log/smsctrl.log
+
+# Widget feed (root-readable; also readable by wwwonly)
+tail -f /var/tmp/sms.log
+```
+
+### Rotation
+
+Each log rotates independently when it exceeds `MAX_LOG_SIZE_KB`. Backups are kept per `LOG_BACKUP_COUNT`, named `<log>.<YYYYMMDD_HHMMSS>[.gz]`. After truncation, the script re-applies ownership and mode—so a rotated log is not silently created with default permissions.
+
+---
+
+## Two Script Versions
+
+The repository contains two scripts with equivalent functionality:
+
+| Version | File | Command Secret | Resilient Permissions | Advantages |
+| :--- | :--- | :---: | :---: | :--- |
+| **Bash** | `sms_event.sh` | ✓ | ✓ | Better compatibility, fewer dependencies, uses `timeout(1)` for kill semantics |
+| **Perl** | `sms_event.pl` | ✓ | ✓ | Stricter error handling, built-in timeouts without external `timeout(1)`, cleaner fork/pipe handling |
+
+Both support the command secret, the redacted widget log, the permission model, and the OPNsense boot hook. Choose based on which runtime you are more comfortable maintaining—there is no security difference between them. The Perl version does not depend on `timeout(1)` being installed, which is useful on minimal systems.
+
+---
+
+## Troubleshooting
 
 ### Common Issues
 
-- **Script doesn't start**: Check permissions (`chmod +x`) and ownership (`chown smstools`).
-- **SMS not being processed**: Check settings in `/etc/smsd.conf`.
-- **No reply**: Ensure `SEND_BACK_REPORT="YES"` and the modem is working.
-- **Incorrect encoding**: Install `iconv` for UCS2 support.
+- **Script doesn't start:** Check `chmod 0700` and `chown root:wheel` (OPNsense) or `chown smstools:smstools` (Linux). Also check `/var/log/smsctrl.log` — the script logs its own failures there.
+- **SMS not being processed:** Check `eventhandler` in `/etc/smsd.conf`, then `tail -f /var/log/smsctrl.log`. If the line says `INFO: service SMS from '<number>'`, the number does not match the `^\+?\d{10,15}$` filter—likely an alphanumeric sender ID from an operator notification.
+- **No reply:** Ensure `SEND_BACK_REPORT="YES"` and that `SENDSMS` is executable. Look for `Reply sent to ...` or `ERROR: reply to ... failed` in `smsctrl.log`.
+- **Incorrect encoding (Cyrillic, etc.):** Install `iconv`. If `smsctrl.log` says `[UCS2 decode failed]`, the body could not be decoded—see the UCS2 note in [Usage](#usage).
+- **Script runs but nothing happens after `Authorized SMS`:** Check the next line in `smsctrl.log`:
+  - `SECURITY: bad/missing command secret` — the secret in the SMS does not match `COMMAND_SECRET`.
+  - `SECURITY: blocked command '...'` — the command is not in `ALLOWED_COMMANDS` (in `LIST` mode).
+  - `RATE LIMIT: ...` — the rate limit was hit.
+
+### Command Secret Issues
+
+- **Every command returns `SECURITY: bad/missing command secret`:**
+  1. Verify the file exists and is readable: `ls -la /usr/local/etc/smsd.secret` — should be `-rw------- root:wheel`. If missing, the script is in legacy mode; create the file (see [Create Command Secret](#5-create-command-secret)).
+  2. Inspect the file bytes: `od -c /usr/local/etc/smsd.secret`. Trailing `
+` (DOS line ending) is trimmed by the script, but a **duplicate secret** (two lines) is not—only the first line is read. Regenerate if in doubt.
+  3. Verify SMS format: `#<secret> <command>` — there must be a **space** between secret and command. `#MySecretdate` will not work; `#MySecret date` will.
+  4. Check the logged body: `tail -1 /var/tmp/sms.log` should show `#[SECRET-REDACTED] <command>`. If you see the raw secret instead, the script is an older version without redaction—reinstall.
+  5. If the body looks like ` # M y...` (UCS2-encoded), the parser will not find `#`. See UCS2 note below.
+
+- **The secret is visible in the widget:** This should not happen with the current scripts, because both redact it before writing to `sms.log`. If you see the raw secret in `/var/tmp/sms.log`, you are running an older `sms_event.pl` / `sms_event.sh` without `redact_secret()`. Reinstall from the current repository.
+
+### UCS2 / Cyrillic SMS Not Executing Commands
+
+When a message contains non-ASCII characters, the modem may encode it as UCS2 (`Alphabet: UCS2` in the header). Command parsing operates on the decoded body, so Cyrillic in the *text* of a message does not break command execution. However:
+
+- The `#` and the command itself must be ASCII. If the whole body is Cyrillic, there is no `#` to find and the command is rejected.
+- If `iconv` cannot decode the body, `smsctrl.log` gets `[UCS2 decode failed]` and the body is hex-dumped into `sms.log`. Install `iconv` and retry.
+
+To avoid this entirely, send ASCII-only commands: `#MySecret123 date`, not `#MySecret123 дата`.
 
 ### OPNsense Widget Issues
 
-- **Widget is not in the "Add widget" list**: make sure the installation script ran without errors, then log out of the OPNsense WebGUI and log back in — the widget registers itself into the ACL menu on login.
-- **Widget is present but SMS list is empty**: check that `/var/tmp/sms.log` exists and contains incoming messages, and that the `smstools` user (or the user OPNsense runs PHP as) has read access to it.
-- **Modem block shows "N/A" / no signal**: modem statistics are not enabled or `smsd` has not refreshed them yet. Verify that `stats`, `stats_interval` and `report_device_details` are set in `/etc/smsd.conf`, restart `smsd` (`service smsd restart`), and wait up to `stats_interval` seconds.
+- **Widget is not in the "Add widget" list:** Make sure `install.sh` ran without errors, then log out of the OPNsense WebGUI and log back in—the widget registers itself into the ACL menu on login.
+- **Widget shows `"Log file is not readable by wwwonly (check chmod 644)"`:** The error message is **misleading**. Do **not** run `chmod 644` — that makes the log world-readable and defeats the whole permission model. The correct fix is:
+  ```bash
+  chown root:wwwonly /var/tmp/sms.log
+  chmod 0640 /var/tmp/sms.log
+  ```
+  Then wait up to 10 seconds for the widget to refresh (`this.tickTimeout = 10`).
+- **Widget is present but SMS list is empty:** Check that `/var/tmp/sms.log` exists and contains messages. Test read access as `wwwonly`:
+  ```bash
+  su -m wwwonly -c 'head -1 /var/tmp/sms.log'
+  ```
+  > Do **not** append `>/dev/null` or use `su -s /bin/sh` — on OPNsense, `wwwonly`'s shell is `csh`, and `su` is a wrapper around `opnsense-shell` that does not accept `-s`. Both will produce misleading errors (`Ambiguous output redirect` / `Illegal option -s`).
+- **Modem block shows `"N/A"` / no signal:** Modem statistics are not enabled or `smsd` has not refreshed them yet. Verify `stats`, `stats_interval`, and `report_device_details` in `/etc/smsd.conf`, restart `smsd` (`service smsd restart`), and wait up to `stats_interval` seconds.
+
+### Permission Verification
+
+Run this on OPNsense after `install.sh` or after any reboot:
+```bash
+stat -f '%Sp %Su:%Sg %N' /var/tmp/sms.log /var/log/smsctrl.log /var/log/sms_commands.log /var/log/smsd_stats /var/tmp/sms_rate
+```
+
+Expected output:
+```text
+-rw-r----- root:wwwonly /var/tmp/sms.log
+-rw------- root:wheel   /var/log/smsctrl.log
+-rw------- root:wheel   /var/log/sms_commands.log
+drwxr-x--- root:wwwonly /var/log/smsd_stats
+drwx------ root:wheel   /var/tmp/sms_rate
+```
+
+If `/var/tmp/sms.log` shows `root:wheel`, the `init` block is missing or broken—the script is an older version. If it shows `root:wwwonly 0644`, the umask is not applied. Both are fixed by reinstalling from the current repository.
+
+To test whether `wwwonly` can write to `sms.log` (it should **not**):
+```bash
+su -m wwwonly -c 'perl -e "open(my \$f, q(>>), q(/var/tmp/sms.log)) ? print qq(WRITE_LEAK\n) : print qq(WRITE_DENIED\n)"'
+```
+Expected: `WRITE_DENIED`. If you get `WRITE_LEAK`, check the mode (`0640` means group read only; `0660` or `0664` would allow group write).
+
+### Restart After Changes
+
+After editing `sms_event.pl` / `sms_event.sh`, you do **not** need to restart `smsd` — the eventhandler is invoked fresh for each incoming SMS. Validate the script and send a test SMS:
+```bash
+perl -c /usr/local/bin/sms_event.pl    # or: bash -n /usr/local/bin/sms_event.sh
+```
+
+After editing `install.sh` or `smsd-init.sh`, re-run them and verify with the `stat` command above. `smsd-init.sh` is safe to run while `smsd` is running—it only touches file metadata, not processes.
 
 ---
 
-## LICENSE
+## License
 
-MIT License - see the LICENSE file for details.
+MIT License — see the `LICENSE` file for details.
 
 ---
 
-## IMPORTANT DISCLAIMER
+## Important Disclaimer
 
 **Use this script at your own risk!**  
 The scripts are provided "as is," without any warranty of any kind. The author is not responsible for any damages, data loss, or unauthorized access that may occur as a result of using these scripts.
