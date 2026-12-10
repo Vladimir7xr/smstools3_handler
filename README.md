@@ -355,7 +355,7 @@ The repository also includes an optional Dashboard Widget for OPNsense that prov
 
 - `smstools3` installed and configured with `smstools3_handler` (either `sms_event.sh` or `sms_event.pl`).
 - Modem statistics enabled in `/etc/smsd.conf` (`stats`, `stats_interval`, `report_device_details`) — see [`opnsense-widget/README.md`](https://github.com/Vladimir7xr/smstools3_handler/blob/main/opnsense-widget/README.md) for the exact configuration.
-- **Privilege separation enabled** (*System → Settings → Administration → Privilege Separation*). The widget reads files as `wwwonly`; without this user the permission model does not apply.
+- **Privilege separation enabled** (*System → Settings → Administration → Strict security*). The widget reads files as `wwwonly`; without this user the permission model does not apply.
 - Correct file permissions on `/var/tmp/sms.log` (`root:wwwonly 0640`) and `/var/log/smsd_stats` (`root:wwwonly 0750`). The installation script sets these.
 
 ### Install (Short Version)
@@ -389,7 +389,7 @@ cd smstools3_handler/opnsense-widget
 sh uninstall.sh
 ```
 
-The uninstall script removes widget files and hook scripts, but does **not** delete logs, rate-limit state, or `/usr/local/etc/smsd.secret`—those are yours. It also does not revert permissions on the log files. The uninstall script prints the exact `rm` commands for manual cleanup.
+The uninstall script removes widget files and hook scripts, but does **not** delete logs, rate-limit state, or `/usr/local/etc/smsd.secret` - those are yours. It also does not revert permissions on the log files. The uninstall script prints the exact `rm` commands for manual cleanup.
 
 ### Security Note
 
