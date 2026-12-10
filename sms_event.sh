@@ -1,9 +1,22 @@
 #!/usr/local/bin/bash
 set -euo pipefail
 
+umask 0027
+
 # ============ CONFIGURATION ============
 readonly ALLOW_PHONES=("79991234567" "79991234568")
 readonly COMMAND_CHAR="#"
+
+# Command secret: when set, SMS must be "#<secret> <command>".
+# When empty, legacy "#<command>" is used (no spoofing protection).
+readonly SECRET_FILE="/usr/local/etc/smsd.secret"
+COMMAND_SECRET=""
+if [[ -r "$SECRET_FILE" ]]; then
+    COMMAND_SECRET=$(head -1 "$SECRET_FILE" 2>/dev/null | tr -d '\r' || true)
+    COMMAND_SECRET="${COMMAND_SECRET#"${COMMAND_SECRET%%[![:space:]]*}"}"
+    COMMAND_SECRET="${COMMAND_SECRET%"${COMMAND_SECRET##*[![:space:]]}"}"
+fi
+
 readonly SEND_BACK_REPORT="YES"
 readonly MAX_SMS_LENGTH=900
 readonly MAX_LOG_LENGTH=2000
@@ -50,6 +63,17 @@ sanitize_output() {
     printf '%s' "$s"
 }
 
+# Replace command secret with a placeholder. Used for both the widget-readable
+# SMS log and command output, so wwwonly cannot extract the secret from either.
+redact_secret() {
+    local s="${1:-}"
+    if [[ -z "$COMMAND_SECRET" || -z "$s" ]]; then
+        printf '%s' "$s"
+        return 0
+    fi
+    printf '%s' "${s//"$COMMAND_SECRET"/[SECRET-REDACTED]}"
+}
+
 log() {
     local msg
     msg=$(sanitize_log "$*")
@@ -77,6 +101,36 @@ log_command() {
         printf 'Output (%s chars, logged %s):\n' "${#out}" "${#log_out}"
         printf '%s\n\n' "$log_out"
     } >> "$COMMAND_LOG" 2>/dev/null || true
+}
+
+# ============ LOG PERMISSIONS ============
+# Re-applies owner/group/mode after any (re)creation or truncation.
+# On OPNsense:  sms.log = root:wwwonly 0640, others = root:wheel 0600.
+# On generic Linux (smstools user): chown is skipped, chmod alone applies.
+fix_one_log_permissions() {
+    local f="$1"
+    [[ -f "$f" ]] || return 0
+    if [[ "$f" == "$SMS_LOG" ]]; then
+        if [[ $(id -u) -eq 0 ]]; then
+            chown root:wwwonly "$f" 2>/dev/null || true
+        fi
+        chmod 0640 "$f" 2>/dev/null || true
+    else
+        if [[ $(id -u) -eq 0 ]]; then
+            chown root:wheel "$f" 2>/dev/null || true
+        fi
+        chmod 0600 "$f" 2>/dev/null || true
+    fi
+}
+
+apply_log_permissions() {
+    fix_one_log_permissions "$SMS_LOG"
+    fix_one_log_permissions "$CTRL_LOG"
+    fix_one_log_permissions "$COMMAND_LOG"
+    if [[ $(id -u) -eq 0 ]]; then
+        chown root:wheel "$RATE_DIR" 2>/dev/null || true
+    fi
+    chmod 0700 "$RATE_DIR" 2>/dev/null || true
 }
 
 # ============ CONFIG VALIDATION ============
@@ -151,6 +205,10 @@ rotate_logs() {
     fi
 
     : > "$logfile" 2>/dev/null || { log "ERROR: truncate failed"; exec 9>&-; return 0; }
+
+    # Defense-in-depth: re-apply ownership/mode after truncation.
+    fix_one_log_permissions "$logfile"
+
     cleanup_old_backups "$logfile"
     exec 9>&-
 }
@@ -266,7 +324,9 @@ log_sms() {
             local decoded rc=0
             decoded=$(decode_sms_body) || rc=$?
             if (( rc == 0 )); then
-                printf '%s\n' "$(sanitize_output "$decoded")"
+                # Redact secret AFTER decoding: otherwise UCS2 bodies would
+                # leak it as a sequence of \x00-prefixed bytes.
+                printf '%s\n' "$(sanitize_output "$(redact_secret "$decoded")")"
             else
                 printf '[UCS2 decode failed; hex dump]\n'
                 if command -v od >/dev/null 2>&1; then
@@ -437,15 +497,42 @@ process_received() {
         body=""
     fi
 
-    local command="" line
-    while IFS= read -r line; do
-        if [[ "$line" == *"$COMMAND_CHAR"* ]]; then
-            command="${line#*"$COMMAND_CHAR"}"
-            break
+    local command=""
+    if [[ -n "$COMMAND_SECRET" ]]; then
+        # Expected format: #<secret> <command>
+        local line cmd_line=""
+        while IFS= read -r line; do
+            if [[ "$line" == *"$COMMAND_CHAR"* ]]; then
+                cmd_line="${line#*"$COMMAND_CHAR"}"
+                break
+            fi
+        done <<< "$body"
+
+        cmd_line="${cmd_line#"${cmd_line%%[![:space:]]*}"}"
+
+        local got_secret="${cmd_line%%[[:space:]]*}"
+        local rest="${cmd_line#"$got_secret"}"
+        rest="${rest#"${rest%%[![:space:]]*}"}"
+        rest="${rest%"${rest##*[![:space:]]}"}"
+
+        if [[ "$got_secret" != "$COMMAND_SECRET" ]] || [[ -z "$rest" ]]; then
+            log "SECURITY: bad/missing command secret from $(sanitize_log "$phone")"
+            cleanup_sms_file "$file"
+            return 0
         fi
-    done <<< "$body"
-    command="${command#"${command%%[![:space:]]*}"}"
-    command="${command%"${command##*[![:space:]]}"}"
+        command="$rest"
+    else
+        # Legacy format: #<command>
+        local line
+        while IFS= read -r line; do
+            if [[ "$line" == *"$COMMAND_CHAR"* ]]; then
+                command="${line#*"$COMMAND_CHAR"}"
+                break
+            fi
+        done <<< "$body"
+        command="${command#"${command%%[![:space:]]*}"}"
+        command="${command%"${command##*[![:space:]]}"}"
+    fi
 
     if [[ -z "$command" ]]; then
         log "WARN: no command in SMS from $(sanitize_log "$phone")"
@@ -474,6 +561,9 @@ process_received() {
     local output exit_code=0
     output=$(safe_execute "$command" 2>&1) || exit_code=$?
 
+    # Redact secret from command output before logging or replying.
+    output=$(redact_secret "$output")
+
     log_command "$phone" "$command" "$output"
 
     if [[ "$SEND_BACK_REPORT" == "YES" ]]; then
@@ -495,7 +585,9 @@ process_received() {
 # ============ INIT ============
 init_logs() {
     mkdir -p "$(dirname "$SMS_LOG")" "$(dirname "$CTRL_LOG")" "$(dirname "$COMMAND_LOG")" 2>/dev/null || true
+    mkdir -p "$RATE_DIR" 2>/dev/null || true
     touch "$SMS_LOG" "$CTRL_LOG" "$COMMAND_LOG" 2>/dev/null || true
+    apply_log_permissions
     rotate_logs "$CTRL_LOG"
     rotate_logs "$COMMAND_LOG"
     rotate_logs "$SMS_LOG"
