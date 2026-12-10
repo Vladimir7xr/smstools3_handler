@@ -1,5 +1,7 @@
 # OPNsense Dashboard Widget for smstools3_handler
 
+![OPNsense Dashboard Widget preview](../docs/widget-preview.png)
+
 A lightweight Dashboard widget for **OPNsense** that displays the last 10 incoming SMS messages along with real-time GSM modem status and signal strength (tested with Huawei E1550).
 
 ## Features
