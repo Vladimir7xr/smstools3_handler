@@ -1,57 +1,50 @@
 #!/bin/sh
 set -e
 
-SCRIPT_DIR=$(dirname "$0")
 STATS_DIR="/var/log/smsd_stats"
 SMS_LOG="/var/tmp/sms.log"
+CTRL_LOG="/var/log/smsctrl.log"
+CMD_LOG="/var/log/sms_commands.log"
+RATE_DIR="/var/tmp/sms_rate"
+SECRET_FILE="/usr/local/etc/smsd.secret"
 
-echo "Installing OPNsense SMS Tools Widget..."
+echo "Removing OPNsense SMS Tools Widget..."
 
-# 1. Copy widget files preserving directory structure
-cp -R "${SCRIPT_DIR}/usr/" /usr/
-
-# 2. Ensure hook scripts are present and executable
-HOOK_EARLY="/usr/local/etc/rc.syshook.d/early/50-smsd-init"
-HOOK_BIN="/usr/local/bin/smsd-init.sh"
-
-if [ -f "$HOOK_EARLY" ]; then
-    chmod +x "$HOOK_EARLY"
-else
-    echo "Warning: $HOOK_EARLY not found in the source tree, skipping." >&2
+# 0. Sanity check
+if [ "$(id -u)" != "0" ]; then
+    echo "Error: must be run as root" >&2
+    exit 1
 fi
 
-if [ -f "$HOOK_BIN" ]; then
-    chmod +x "$HOOK_BIN"
-else
-    echo "Warning: $HOOK_BIN not found in the source tree, skipping." >&2
-fi
+# 1. Remove widget files
+rm -rf /usr/local/opnsense/mvc/app/controllers/OPNsense/SmsTools
+rm -rf /usr/local/opnsense/mvc/app/models/OPNsense/SmsTools
+rm -f /usr/local/opnsense/www/js/widgets/Metadata/SmsTools.xml
+rm -f /usr/local/opnsense/www/js/widgets/SmsTools.js
 
-# 3. Set strict permissions for widget files
-chmod 644 /usr/local/opnsense/mvc/app/controllers/OPNsense/SmsTools/Api/ServiceController.php
-chmod 644 /usr/local/opnsense/mvc/app/models/OPNsense/SmsTools/ACL/ACL.xml
-chmod 644 /usr/local/opnsense/www/js/widgets/Metadata/SmsTools.xml
-chmod 644 /usr/local/opnsense/www/js/widgets/SmsTools.js
+# 2. Remove hook scripts
+#    Note: sms_event.pl re-applies permissions on every run, so its own
+#    log handling still works after the hook is gone. The hook only covers
+#    the cold-boot window before the first SMS arrives.
+rm -f /usr/local/etc/rc.syshook.d/early/50-smsd-init
+rm -f /usr/local/bin/smsd-init.sh
 
-# 4. Validate PHP syntax before reloading WebGUI
-php -l /usr/local/opnsense/mvc/app/controllers/OPNsense/SmsTools/Api/ServiceController.php
-
-# 5. Create modem stats directory and match spool ownership
-mkdir -p "$STATS_DIR"
-if [ -d "/var/spool/sms" ]; then
-    OWNER=$(stat -f '%Su:%Sg' /var/spool/sms)
-    chown -R "$OWNER" "$STATS_DIR"
-fi
-chmod 755 "$STATS_DIR"
-
-# 6. Ensure SMS log is readable by wwwonly user
-if [ -f "$SMS_LOG" ]; then
-    chmod 644 "$SMS_LOG"
-fi
-
-# 7. Clear ACL cache and restart OPNsense services
+# 3. Clear ACL cache and restart OPNsense services
 rm -f /tmp/opnsense_acl_cache.json
 /usr/local/etc/rc.configure_plugins
 service configd restart
 configctl webgui restart
 
-echo "Done! Log out and log back in to OPNsense WebGUI, then add 'SMS Tools (Last 10)' widget."
+echo
+echo "Widget removed. Files NOT removed automatically:"
+echo "  $SMS_LOG     (SMS history)"
+echo "  $CTRL_LOG     (control log)"
+echo "  $CMD_LOG    (command log)"
+echo "  $STATS_DIR       (modem stats)"
+echo "  $RATE_DIR        (rate-limit state)"
+echo "  $SECRET_FILE     (your command secret - belongs to you, not the widget)"
+echo
+echo "Remove manually if you no longer need them:"
+echo "  rm -rf $SMS_LOG $CTRL_LOG $CMD_LOG $STATS_DIR $RATE_DIR"
+echo
+echo "Please refresh your OPNsense Dashboard."
