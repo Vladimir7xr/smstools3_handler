@@ -202,7 +202,7 @@ The modem block shows `N/A` when `/var/log/smsd_stats/status` is missing, empty,
 
    ```ini
    stats = /var/log/smsd_stats
-   stats_interval = 30
+   stats_interval = 31536000
 
    [Huawei_E1550]
    ...
