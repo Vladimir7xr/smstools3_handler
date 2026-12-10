@@ -275,11 +275,7 @@ Even without the hook, `sms_event.pl` / `sms_event.sh` re-apply permissions on e
 ### Permission Verification (one-liner)
 
 ```sh
-for f in /var/tmp/sms.log:0640:root:wwwonly /var/log/smsctrl.log:0600:root:wheel /var/log/sms_commands.log:0600:root:wheel /var/log/smsd_stats:0750:root:wwwonly /var/tmp/sms_rate:0700:root:wheel; do
-    p=${f%%:*}; rest=${f#*:}; m=${rest%%:*}; rest=${rest#*:}; o=${rest%%:*}; g=${rest#*:}
-    act=$(stat -f '%Lp:%Su:%Sg' "$p" 2>/dev/null)
-    [ "$act" = "${m#0}:$o:$g" ] && echo "OK   $p ($act)" || echo "FAIL $p (want ${m#0}:$o:$g, got $act)"
-done
+sh -c 'for f in /var/tmp/sms.log:640:root:wwwonly /var/log/smsctrl.log:600:root:wheel /var/log/sms_commands.log:600:root:wheel /var/log/smsd_stats:750:root:wwwonly /var/tmp/sms_rate:700:root:wheel; do IFS=:; set -- $f; act=$(stat -f "%Lp:%Su:%Sg" "$1" 2>/dev/null); [ "$act" = "$2:$3:$4" ] && echo "OK   $1 ($act)" || echo "FAIL $1 (want $2:$3:$4, got $act)"; done'
 ```
 
 If everything prints `OK`, the permission model is intact. Any `FAIL` line points at the specific path that needs fixing — re-run `install.sh` or the specific `chown`/`chmod` from Installation.
