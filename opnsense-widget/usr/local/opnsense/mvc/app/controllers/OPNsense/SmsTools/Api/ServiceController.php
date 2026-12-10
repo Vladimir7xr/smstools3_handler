@@ -61,7 +61,7 @@ class ServiceController extends ApiControllerBase
 
         if (!is_readable($logFile)) {
             $result['status'] = 'error';
-            $result['error'] = 'Log file is not readable by wwwonly (check chmod 644)';
+            $result['error'] = 'Log file is not readable by wwwonly (check chown root:wwwonly and chmod 640)';
             return $result;
         }
 
