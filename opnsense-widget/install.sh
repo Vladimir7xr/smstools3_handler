@@ -25,7 +25,7 @@ fi
 
 if ! id wwwonly >/dev/null 2>&1; then
     echo "Error: user 'wwwonly' not found." >&2
-    echo "Enable System -> Settings -> Administration -> Strict security." >&2
+    echo "Enable System -> Settings -> Administration -> Strict security first." >&2
     exit 1
 fi
 
