@@ -6,12 +6,11 @@ use File::Basename qw(dirname basename);
 use File::Copy qw(copy);
 use File::Path qw(make_path);
 use Sys::Hostname qw(hostname);
-use Encode qw(decode FB_CROAK);
+use Encode qw(decode encode FB_CROAK);
 use Fcntl qw(O_RDWR O_CREAT LOCK_EX);
 
 umask(0027);
 
-# ============ CONFIGURATION ============
 my @ALLOW_PHONES = ("79991234567", "79991234568");
 my $COMMAND_CHAR = "#";
 
@@ -26,20 +25,18 @@ my $SEND_BACK_REPORT = "YES";
 my $MAX_SMS_LENGTH = 900;
 my $MAX_LOG_LENGTH = 2000;
 my $SENDSMS = "/usr/local/bin/sendsms";
-my $COMMAND_MODE = "LIST";    # "ALL" or "LIST"
+my $COMMAND_MODE = "LIST";
 my $MAX_LOG_SIZE_KB = 512;
 my $LOG_BACKUP_COUNT = 7;
 my $USE_GZIP = "NO";
 my $MAX_OUTPUT_BYTES = 65536;
 
-my @ALLOWED_COMMANDS = ();
-# For LIST mode:
-@ALLOWED_COMMANDS = ("date", "uptime", "reboot");
+my @ALLOWED_COMMANDS = ("date", "uptime", "reboot");
 
 my $RATE_DIR = "/var/tmp/sms_rate";
-my $RATE_MAX = 20;         # max commands
-my $RATE_WINDOW = 3600;    # within seconds
-my $RATE_MIN_INTERVAL = 2; # not more than 1 command per N seconds
+my $RATE_MAX = 20;
+my $RATE_WINDOW = 3600;
+my $RATE_MIN_INTERVAL = 2;
 
 my $SMS_LOG = "/var/tmp/sms.log";
 my $CTRL_LOG = "/var/log/smsctrl.log";
@@ -48,7 +45,6 @@ my $COMMAND_LOG = "/var/log/sms_commands.log";
 my $HOSTNAME = hostname();
 $HOSTNAME =~ s/\..*//;
 
-# ============ HELPERS ============
 sub which {
     my ($cmd) = @_;
     for my $dir (split /:/, $ENV{PATH} // '') {
@@ -81,10 +77,9 @@ sub log_message {
     close $fh;
 }
 
-# ============ LOG ROTATION ============
 sub rotate_logs {
     my ($logfile) = @_;
-    return unless -f $logfile;
+    return unless -f $logfile && !-l $logfile;
 
     my $lockfile = "$logfile.rotate.lock";
     open(my $lock, '>>', $lockfile) or return;
@@ -128,8 +123,6 @@ sub rotate_logs {
     if (open(my $fh, '>', $logfile)) { close $fh; }
     else { log_message("ERROR: truncate failed: $!"); close $lock; return; }
 
-    # Defense-in-depth: re-apply owner/group/mode after truncation in case
-    # rotation is ever changed to unlink+create.
     my $gid  = ($logfile eq $SMS_LOG) ? getgrnam('wwwonly') : getgrnam('wheel');
     my $mode = ($logfile eq $SMS_LOG) ? 0640 : 0600;
     chown(0, $gid, $logfile) if defined $gid;
@@ -162,10 +155,22 @@ sub cleanup_old_backups {
     }
 }
 
-# ============ SMS PARSING ============
+sub decode_ucs2 {
+    my ($raw) = @_;
+    my $out = eval { encode('UTF-8', decode('UCS-2BE', $raw, FB_CROAK)) };
+    return defined $out ? $out : undef;
+}
+
 sub parse_sms_file {
     my ($file) = @_;
-    my %r = (sender => '', body => '', is_ucs2 => 0, headers => []);
+    my %r = (
+        sender        => '',
+        body          => '',
+        raw_body      => '',
+        is_ucs2       => 0,
+        decode_failed => 0,
+        headers       => [],
+    );
 
     open(my $fh, '<', $file) or return \%r;
     binmode $fh;
@@ -188,14 +193,22 @@ sub parse_sms_file {
         }
         push @{$r{headers}}, $line if $line =~ /^(?:Received|Sent|Subject):/;
     }
-    $r{body} = $body;
-    return \%r;
-}
 
-sub decode_ucs2 {
-    my ($body) = @_;
-    my $out = eval { decode('UCS-2', $body, FB_CROAK) };
-    return defined $out ? $out : undef;
+    $r{raw_body} = $body;
+
+    if ($r{is_ucs2} && length $body) {
+        my $decoded = decode_ucs2($body);
+        if (defined $decoded) {
+            $r{body} = $decoded;
+        } else {
+            $r{decode_failed} = 1;
+            $r{body} = '';
+        }
+    } else {
+        $r{body} = $body;
+    }
+
+    return \%r;
 }
 
 sub redact_secret {
@@ -215,37 +228,25 @@ sub log_sms {
     print $fh "From: " . sanitize_log($r->{sender}) . "\n" if length $r->{sender};
     print $fh sanitize_log($_) . "\n" for @{$r->{headers}};
 
-    # Redact command secret from body before writing to the world-readable
-    # (wwwonly-readable) log, otherwise wwwonly can read the secret and use
-    # it to spoof root commands via SMS.
-    my $body = redact_secret($r->{body} // '');
-
-    if (length $body) {
-        print $fh "\nMessage body:\n";
-        if ($r->{is_ucs2}) {
-            my $decoded = decode_ucs2($body);
-            if (defined $decoded) {
-                print $fh $decoded;
-            } else {
-                print $fh "[UCS2 decode failed; hex dump]\n";
-                for (my $i = 0; $i < length $body; $i += 16) {
-                    my $chunk = substr($body, $i, 16);
-                    my $hex = unpack('H*', $chunk);
-                    $hex =~ s/(.{2})/$1 /g;
-                    print $fh sprintf("%04x: %-48s\n", $i, $hex);
-                }
-            }
-        } else {
-            print $fh $body;
+    if ($r->{decode_failed}) {
+        print $fh "\nMessage body:\n[UCS2 decode failed; hex dump]\n";
+        my $raw = $r->{raw_body};
+        for (my $i = 0; $i < length $raw; $i += 16) {
+            my $chunk = substr($raw, $i, 16);
+            my $hex = unpack('H*', $chunk);
+            $hex =~ s/(.{2})/$1 /g;
+            print $fh sprintf("%04x: %-48s\n", $i, $hex);
         }
+    } elsif (length $r->{body}) {
+        my $body = redact_secret($r->{body});
+        print $fh "\nMessage body:\n" . sanitize_output($body);
     } else {
-        print $fh "[No message body]\n";
+        print $fh "\n[No message body]\n";
     }
     print $fh "\n";
     close $fh;
 }
 
-# ============ SAFE EXECUTION ============
 sub kill_tree {
     my ($pid) = @_;
     kill('KILL', -$pid);
@@ -322,7 +323,6 @@ sub safe_execute {
     return $output;
 }
 
-# ============ RATE LIMIT ============
 sub check_rate_limit {
     my ($phone) = @_;
 
@@ -367,7 +367,6 @@ sub check_rate_limit {
     return !$deny;
 }
 
-# ============ SEND SMS ============
 sub send_sms {
     my ($phone, $msg) = @_;
 
@@ -392,26 +391,17 @@ sub send_sms {
     return ($? >> 8) == 0;
 }
 
-# ============ PROCESSING ============
-sub cleanup_sms_file {
-    my ($f) = @_;
-    return unless -f $f && !-l $f;
-    unlink $f or warn "Failed to delete $f: $!";
-}
-
 sub process_received {
     my ($r, $file) = @_;
 
     my $phone = $r->{sender};
     if (!length $phone) {
         log_message("ERROR: no sender in $file");
-        cleanup_sms_file($file);
         return 0;
     }
 
     if ($phone !~ /^\+?\d{10,15}$/) {
         log_message("INFO: service SMS from '" . sanitize_log($phone) . "'");
-        cleanup_sms_file($file);
         return 1;
     }
 
@@ -427,25 +417,27 @@ sub process_received {
 
     if (!$allowed) {
         log_message("BLOCKED: unauthorized sender " . sanitize_log($phone));
-        cleanup_sms_file($file);
         return 1;
     }
 
     log_message("Authorized SMS from " . sanitize_log($phone));
 
+    if ($r->{decode_failed}) {
+        log_message("ERROR: UCS2 decode failed for SMS from " . sanitize_log($phone));
+        return 1;
+    }
+
     my $command = '';
     if (length $COMMAND_SECRET) {
-        if ($r->{body} =~ /\Q$COMMAND_CHAR\E\s*(\S+)\s+(\S.*?)\s*$/s
+        if ($r->{body} =~ /\Q$COMMAND_CHAR\E\s*(\S+)\s+([^\n]+)/
             && $1 eq $COMMAND_SECRET) {
             $command = $2;
+            $command =~ s/^\s+|\s+$//g;
         } else {
             log_message("SECURITY: bad/missing command secret from " . sanitize_log($phone));
-            cleanup_sms_file($file);
             return 1;
         }
     } else {
-        # Fallback: no secret configured, legacy format. Accepts any authorized
-        # number; only safe if you accept spoofing risk.
         if ($r->{body} =~ /\Q$COMMAND_CHAR\E([^\n]+)/) {
             $command = $1;
             $command =~ s/^\s+|\s+$//g;
@@ -454,13 +446,11 @@ sub process_received {
 
     if (!length $command) {
         log_message("WARN: no command in SMS from " . sanitize_log($phone));
-        cleanup_sms_file($file);
         return 1;
     }
 
     if (!check_rate_limit($norm)) {
         log_message("RATE LIMIT: " . sanitize_log($phone));
-        cleanup_sms_file($file);
         return 1;
     }
 
@@ -474,14 +464,12 @@ sub process_received {
             $output = safe_execute($command);
         } else {
             log_message("SECURITY: blocked command '" . sanitize_log($command) . "' from " . sanitize_log($phone));
-            cleanup_sms_file($file);
             return 1;
         }
     } else {
         $output = safe_execute($command);
     }
 
-    # Redact secret if a command happens to output it (e.g. `env` in ALL mode).
     $output = redact_secret($output) if defined $output;
 
     my $ts = strftime("%b %d %Y %H:%M:%S", localtime);
@@ -511,16 +499,11 @@ sub process_received {
         }
     }
 
-    cleanup_sms_file($file);
     return 1;
 }
 
-# ============ MAIN ============
 make_path(dirname($SMS_LOG), dirname($CTRL_LOG), dirname($COMMAND_LOG));
 
-# Create logs with correct owner/group/mode BEFORE any write.
-# open('>>') in log_sms() would otherwise create them with umask-only perms,
-# which gives root:wheel 0640 and wwwonly cannot read sms.log.
 my $wwwonly_gid = getgrnam('wwwonly');
 my $wheel_gid   = getgrnam('wheel');
 
@@ -528,10 +511,10 @@ for my $logfile ($SMS_LOG, $CTRL_LOG, $COMMAND_LOG) {
     sysopen(my $fh, $logfile, O_RDWR | O_CREAT, 0600) or next;
     close $fh;
     if ($logfile eq $SMS_LOG && defined $wwwonly_gid) {
-        chown(0, $wwwonly_gid, $logfile);   # root:wwwonly
+        chown(0, $wwwonly_gid, $logfile);
         chmod(0640, $logfile);
     } elsif (defined $wheel_gid) {
-        chown(0, $wheel_gid, $logfile);     # root:wheel
+        chown(0, $wheel_gid, $logfile);
         chmod(0600, $logfile);
     }
 }
