@@ -3,12 +3,9 @@ set -euo pipefail
 
 umask 0027
 
-# ============ CONFIGURATION ============
 readonly ALLOW_PHONES=("79991234567" "79991234568")
 readonly COMMAND_CHAR="#"
 
-# Command secret: when set, SMS must be "#<secret> <command>".
-# When empty, legacy "#<command>" is used (no spoofing protection).
 readonly SECRET_FILE="/usr/local/etc/smsd.secret"
 COMMAND_SECRET=""
 if [[ -r "$SECRET_FILE" ]]; then
@@ -50,7 +47,24 @@ SMS_HEADERS=""
 SMS_BODY=""
 SMS_IS_UCS2=0
 
-# ============ HELPERS ============
+get_file_size() {
+    local f="$1"
+    if stat -c%s "$f" >/dev/null 2>&1; then
+        stat -c%s "$f" 2>/dev/null || echo 0
+    else
+        stat -f%z "$f" 2>/dev/null || echo 0
+    fi
+}
+
+get_file_mtime() {
+    local f="$1"
+    if stat -c%Y "$f" >/dev/null 2>&1; then
+        stat -c%Y "$f" 2>/dev/null || echo 0
+    else
+        stat -f%m "$f" 2>/dev/null || echo 0
+    fi
+}
+
 sanitize_log() {
     local s="${1:-}"
     s=$(printf '%s' "$s" | LC_ALL=C tr '\001-\037\177' '.')
@@ -63,8 +77,6 @@ sanitize_output() {
     printf '%s' "$s"
 }
 
-# Replace command secret with a placeholder. Used for both the widget-readable
-# SMS log and command output, so wwwonly cannot extract the secret from either.
 redact_secret() {
     local s="${1:-}"
     if [[ -z "$COMMAND_SECRET" || -z "$s" ]]; then
@@ -103,10 +115,6 @@ log_command() {
     } >> "$COMMAND_LOG" 2>/dev/null || true
 }
 
-# ============ LOG PERMISSIONS ============
-# Re-applies owner/group/mode after any (re)creation or truncation.
-# On OPNsense:  sms.log = root:wwwonly 0640, others = root:wheel 0600.
-# On generic Linux (smstools user): chown is skipped, chmod alone applies.
 fix_one_log_permissions() {
     local f="$1"
     [[ -f "$f" ]] || return 0
@@ -133,7 +141,6 @@ apply_log_permissions() {
     chmod 0700 "$RATE_DIR" 2>/dev/null || true
 }
 
-# ============ CONFIG VALIDATION ============
 validate_configuration() {
     if [[ "$COMMAND_MODE" == "LIST" && ${#ALLOWED_COMMANDS[@]} -eq 0 ]]; then
         echo "ERROR: COMMAND_MODE=LIST but ALLOWED_COMMANDS is empty" >&2
@@ -172,7 +179,6 @@ check_dependencies() {
     command -v od      >/dev/null 2>&1 || log "WARNING: od not found, UCS2 hex dump unavailable"
 }
 
-# ============ LOG ROTATION ============
 rotate_logs() {
     local logfile="$1"
     [[ -f "$logfile" && ! -L "$logfile" ]] || return 0
@@ -182,7 +188,7 @@ rotate_logs() {
     flock -x 9 2>/dev/null || { exec 9>&-; return 0; }
 
     local size
-    size=$(stat -c%s "$logfile" 2>/dev/null || echo 0)
+    size=$(get_file_size "$logfile")
     local limit=$(( MAX_LOG_SIZE_KB * 1024 ))
     if (( size <= limit )); then
         exec 9>&-; return 0
@@ -206,7 +212,6 @@ rotate_logs() {
 
     : > "$logfile" 2>/dev/null || { log "ERROR: truncate failed"; exec 9>&-; return 0; }
 
-    # Defense-in-depth: re-apply ownership/mode after truncation.
     fix_one_log_permissions "$logfile"
 
     cleanup_old_backups "$logfile"
@@ -236,7 +241,7 @@ cleanup_old_backups() {
     local -a sorted
     mapfile -t sorted < <(
         for b in "${backups[@]}"; do
-            printf '%s\t%s\n' "$(stat -c %Y "$b" 2>/dev/null || echo 0)" "$b"
+            printf '%s\t%s\n' "$(get_file_mtime "$b")" "$b"
         done | sort -rn | cut -f2-
     )
 
@@ -249,7 +254,6 @@ cleanup_old_backups() {
     done
 }
 
-# ============ SMS PARSING ============
 parse_sms_file() {
     local file="$1"
     SMS_SENDER=""
@@ -295,13 +299,12 @@ parse_sms_file() {
 decode_sms_body() {
     if (( SMS_IS_UCS2 )); then
         command -v iconv >/dev/null 2>&1 || return 1
-        printf '%s' "$SMS_BODY" | iconv -f UCS-2 -t UTF-8 2>/dev/null
+        printf '%s' "$SMS_BODY" | iconv -f UCS-2BE -t UTF-8 2>/dev/null
     else
         printf '%s' "$SMS_BODY"
     fi
 }
 
-# ============ SMS LOGGING ============
 log_sms() {
     local ts
     ts=$(date '+%b %d %Y %H:%M:%S')
@@ -324,8 +327,6 @@ log_sms() {
             local decoded rc=0
             decoded=$(decode_sms_body) || rc=$?
             if (( rc == 0 )); then
-                # Redact secret AFTER decoding: otherwise UCS2 bodies would
-                # leak it as a sequence of \x00-prefixed bytes.
                 printf '%s\n' "$(sanitize_output "$(redact_secret "$decoded")")"
             else
                 printf '[UCS2 decode failed; hex dump]\n'
@@ -340,7 +341,6 @@ log_sms() {
     } >> "$SMS_LOG" 2>/dev/null || true
 }
 
-# ============ SAFE EXECUTION ============
 safe_execute() {
     local command="$1"
     local timeout_seconds=$MAX_CMD_TIMEOUT
@@ -349,12 +349,12 @@ safe_execute() {
     fi
 
     local tmp_out
-    tmp_out=$(mktemp -t sms_exec.XXXXXX) || { printf 'ERROR: mktemp failed'; return 1; }
+    tmp_out=$(mktemp "${TMPDIR:-/tmp}/sms_exec.XXXXXX") || { printf 'ERROR: mktemp failed'; return 1; }
     chmod 600 "$tmp_out" 2>/dev/null || true
 
     local exit_code=0
     if command -v timeout >/dev/null 2>&1; then
-        timeout --signal=TERM --kill-after=5s "${timeout_seconds}s" \
+        timeout -s TERM -k 5s "${timeout_seconds}s" \
             bash -c "$command" 2>&1 \
             | head -c "$(( MAX_OUTPUT_BYTES + 1 ))" > "$tmp_out" \
             || exit_code=${PIPESTATUS[0]}
@@ -366,7 +366,7 @@ safe_execute() {
     fi
 
     local size out truncated=0
-    size=$(stat -c%s "$tmp_out" 2>/dev/null || echo 0)
+    size=$(get_file_size "$tmp_out")
     if (( size > MAX_OUTPUT_BYTES )); then
         out=$(head -c "$MAX_OUTPUT_BYTES" "$tmp_out" 2>/dev/null || true)
         out+=$'\n'"... [truncated at ${MAX_OUTPUT_BYTES} bytes]"
@@ -388,7 +388,6 @@ safe_execute() {
     return 0
 }
 
-# ============ RATE LIMIT ============
 check_rate_limit() {
     local phone="$1"
     local safe_phone="${phone//[^0-9A-Za-z+]/}"
@@ -436,7 +435,6 @@ check_rate_limit() {
     return $?
 }
 
-# ============ SENDING SMS ============
 send_sms() {
     local phone="$1" msg="$2"
     [[ -x "$SENDSMS" ]] || { log "ERROR: $SENDSMS not executable"; return 1; }
@@ -446,20 +444,11 @@ send_sms() {
     return 1
 }
 
-# ============ FILE CLEANUP ============
-cleanup_sms_file() {
-    local f="$1"
-    [[ -f "$f" && ! -L "$f" ]] || return 0
-    rm -f -- "$f" 2>/dev/null || log "WARN: could not delete $f"
-}
-
-# ============ MAIN PROCESSING ============
 process_received() {
     local file="$1"
 
     if ! parse_sms_file "$file"; then
         log "ERROR: cannot parse $file"
-        cleanup_sms_file "$file"
         return 1
     fi
 
@@ -468,13 +457,11 @@ process_received() {
     local phone="$SMS_SENDER"
     if [[ -z "$phone" ]]; then
         log "ERROR: no sender in $file"
-        cleanup_sms_file "$file"
         return 1
     fi
 
     if [[ ! "$phone" =~ ^\+?[0-9]{10,15}$ ]]; then
         log "INFO: service SMS from '$(sanitize_log "$phone")'"
-        cleanup_sms_file "$file"
         return 0
     fi
 
@@ -486,7 +473,6 @@ process_received() {
     done
     if (( !allowed )); then
         log "BLOCKED: unauthorized sender $(sanitize_log "$phone")"
-        cleanup_sms_file "$file"
         return 0
     fi
 
@@ -494,12 +480,12 @@ process_received() {
 
     local body=""
     if ! body=$(decode_sms_body); then
-        body=""
+        log "ERROR: UCS2 decode failed for SMS from $(sanitize_log "$phone")"
+        return 0
     fi
 
     local command=""
     if [[ -n "$COMMAND_SECRET" ]]; then
-        # Expected format: #<secret> <command>
         local line cmd_line=""
         while IFS= read -r line; do
             if [[ "$line" == *"$COMMAND_CHAR"* ]]; then
@@ -517,12 +503,10 @@ process_received() {
 
         if [[ "$got_secret" != "$COMMAND_SECRET" ]] || [[ -z "$rest" ]]; then
             log "SECURITY: bad/missing command secret from $(sanitize_log "$phone")"
-            cleanup_sms_file "$file"
             return 0
         fi
         command="$rest"
     else
-        # Legacy format: #<command>
         local line
         while IFS= read -r line; do
             if [[ "$line" == *"$COMMAND_CHAR"* ]]; then
@@ -536,13 +520,11 @@ process_received() {
 
     if [[ -z "$command" ]]; then
         log "WARN: no command in SMS from $(sanitize_log "$phone")"
-        cleanup_sms_file "$file"
         return 0
     fi
 
     if ! check_rate_limit "$norm"; then
         log "RATE LIMIT: $(sanitize_log "$phone")"
-        cleanup_sms_file "$file"
         return 0
     fi
 
@@ -553,7 +535,6 @@ process_received() {
         done
         if (( !found )); then
             log "SECURITY: blocked command '$(sanitize_log "$command")' from $(sanitize_log "$phone")"
-            cleanup_sms_file "$file"
             return 0
         fi
     fi
@@ -561,7 +542,6 @@ process_received() {
     local output exit_code=0
     output=$(safe_execute "$command" 2>&1) || exit_code=$?
 
-    # Redact secret from command output before logging or replying.
     output=$(redact_secret "$output")
 
     log_command "$phone" "$command" "$output"
@@ -578,11 +558,9 @@ process_received() {
         fi
     fi
 
-    cleanup_sms_file "$file"
     return 0
 }
 
-# ============ INIT ============
 init_logs() {
     mkdir -p "$(dirname "$SMS_LOG")" "$(dirname "$CTRL_LOG")" "$(dirname "$COMMAND_LOG")" 2>/dev/null || true
     mkdir -p "$RATE_DIR" 2>/dev/null || true
@@ -593,7 +571,6 @@ init_logs() {
     rotate_logs "$SMS_LOG"
 }
 
-# ============ MAIN ============
 validate_configuration
 check_dependencies
 init_logs
