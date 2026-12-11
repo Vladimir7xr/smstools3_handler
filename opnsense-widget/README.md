@@ -8,15 +8,16 @@ A lightweight Dashboard widget for **OPNsense** that displays the last 10 incomi
 
 - Displays the **10 most recent incoming SMS messages** (newest on top) parsed from `/var/tmp/sms.log`.
 - Shows **modem model, state** (`Idle`, `Receiving`, `Sending`), and **GSM signal indicator** (visual signal bars, percentage, dBm, and quality rating) from `/var/log/smsd_stats/status`.
+- Supports multiple widget instances on the same dashboard without DOM ID collisions.
 - Auto-refreshes every **10 seconds**.
 - Built-in XSS protection and full visual compatibility with the OPNsense dark theme (`cicada`).
-- SMS bodies are displayed with the command secret already redacted (`[SECRET-REDACTED]`) by `sms_event.pl` / `sms_event.sh` before they are written to `/var/tmp/sms.log`. The widget never sees the raw secret.
+- SMS bodies are decoded from UCS2-BE (if applicable) and have the command secret redacted (`[SECRET-REDACTED]`) by `sms_event.pl` / `sms_event.sh` before being written to `/var/tmp/sms.log`. The widget never sees the raw secret.
 
 ## Prerequisites
 
 1. **smstools3** installed and configured with `smstools3_handler` (`sms_event.sh` or `sms_event.pl`).
 2. **Privilege separation enabled** on OPNsense (System → Settings → Administration → Privilege Separation). The widget reads files as the `wwwonly` user; without it the permission model described below does not apply, and the widget will fail to read `/var/tmp/sms.log` unless the file is world-readable (which is exactly what this project avoids).
-3. **Correct file permissions** on the two files the widget reads:
+3. **Correct file permissions** on the paths the widget reads:
 
    | Path | Owner:Group | Mode |
    |------|-------------|------|
@@ -108,7 +109,7 @@ service smsd restart
 
 - Copies widget files into `/usr/local/opnsense/...` and `/usr/local/opnsense/www/js/widgets/`.
 - Installs the OPNsense boot hook: `/usr/local/etc/rc.syshook.d/early/50-smsd-init` (wrapper) and `/usr/local/bin/smsd-init.sh` (the actual script). The hook re-applies permissions at boot, before `smsd` starts, so the first SMS after reboot does not create a log with default permissions.
-- Sets permissions on `/var/tmp/sms.log` (`root:wwwonly 0640`), `/var/log/smsctrl.log` and `/var/log/sms_commands.log` (`root:wheel 0600`), `/var/log/smsd_stats` (`root:wwwonly 0750`), and `/var/tmp/sms_rate` (`root:wheel 0700`).
+- Sets permissions on `/var/tmp/sms.log` (`root:wwwonly 0640`), `/var/log/smsctrl.log` and `/var/log/sms_commands.log` (`root:wheel 0600`), `/var/log/smsd_stats` (`root:wwwonly 0750` with `0640` files), and `/var/tmp/sms_rate` (`root:wheel 0700`).
 - Does not create `/usr/local/etc/smsd.secret` — the command secret belongs to you, not to the widget. The installer prints a warning with the exact commands to create it if the file is missing.
 - Clears the ACL cache and restarts `configd` and `webgui`.
 
@@ -145,12 +146,12 @@ It also does not revert permissions on the log files. If you want to remove the 
 - `usr/local/opnsense/mvc/app/controllers/OPNsense/SmsTools/Api/ServiceController.php` — Backend API controller. Reads `/var/tmp/sms.log` and `/var/log/smsd_stats/status` as the `wwwonly` user and returns them as JSON to the widget.
 - `usr/local/opnsense/mvc/app/models/OPNsense/SmsTools/ACL/ACL.xml` — Access Control List definition for `api/smstools/*`.
 - `usr/local/opnsense/www/js/widgets/Metadata/SmsTools.xml` — Widget registration metadata.
-- `usr/local/opnsense/www/js/widgets/SmsTools.js` — Frontend widget UI logic (rendering, escaping, auto-refresh).
+- `usr/local/opnsense/www/js/widgets/SmsTools.js` — Frontend widget UI logic (instance-scoped rendering, HTML escaping, auto-refresh).
 
 ### Boot hook and init script (installed by `install.sh`)
 
 - `usr/local/etc/rc.syshook.d/early/50-smsd-init` — One-line wrapper (`#!/bin/sh` + `/usr/local/bin/smsd-init.sh`). Runs before `smsd` starts at boot.
-- `usr/local/bin/smsd-init.sh` — Creates log directories, sets ownership and mode on `/var/tmp/sms.log`, `/var/log/smsctrl.log`, `/var/log/sms_commands.log`, `/var/tmp/sms_rate`, and `/var/log/smsd_stats`. Safe to run at any time — it only touches file metadata, not processes.
+- `usr/local/bin/smsd-init.sh` — Creates log directories, sets ownership and mode on `/var/tmp/sms.log` (`0640`), `/var/log/smsctrl.log` (`0600`), `/var/log/sms_commands.log` (`0600`), `/var/tmp/sms_rate` (`0700`), and `/var/log/smsd_stats` (`0750` directory, `0640` files). Safe to run at any time — it only touches file metadata, not processes.
 
 ### Related files outside this directory
 
@@ -160,9 +161,9 @@ It also does not revert permissions on the log files. If you want to remove the 
 
 ## Troubleshooting
 
-### "Log file is not readable by wwwonly (check chmod 644)"
+### "Log file is not readable by wwwonly (check chown root:wwwonly and chmod 640)"
 
-This message comes from the widget and is **misleading**. Do **not** run `chmod 644` — that makes `/var/tmp/sms.log` world-readable to every local process, defeats the permission model, and re-opens the exact leak this project is designed to prevent.
+This message indicates that `wwwonly` does not have read access to `/var/tmp/sms.log`. Do **not** run `chmod 644` — that makes `/var/tmp/sms.log` world-readable to every local process, defeats the permission model, and re-opens the exact leak this project is designed to prevent.
 
 The correct fix:
 
@@ -191,8 +192,8 @@ If the message persists after that, check that:
 Possible causes:
 
 - The log was written by an older handler version. Messages before the redaction fix will contain the raw secret in the body; the widget displays them as-is. New messages will show `[SECRET-REDACTED]`. Nothing to fix — it self-corrects on the next SMS.
-- The parser in the widget does not recognise the SMS format. The widget splits on blank lines and reads `From:`, `Received:`, `Sent:`, `Subject:` from the header block. If your handler writes a custom format, the widget may show fewer messages than are actually in the file.
-- The body contains UCS2 bytes that the widget cannot decode. The widget displays the raw body as it appears in the log, so UCS2-encoded messages appear as garbage. This is a display limitation of the widget, not a handler bug — the handler decodes UCS2 for command parsing but logs the decoded form (or a hex dump on failure) for readability.
+- The parser in the widget does not recognise the SMS format. The widget splits on `====== SMS received:` headers and reads `From:`, `Received:`, and `\nMessage body:\n`. If your handler writes a custom format, the widget may show fewer messages than are actually in the file.
+- UCS2 decoding failed in the handler (for example, `iconv` missing in the Bash version), causing a hex dump to be written instead of UTF-8 text.
 
 ### "Modem Signal: N/A"
 
@@ -226,7 +227,7 @@ The modem block shows `N/A` when `/var/log/smsd_stats/status` is missing, empty,
    su -m wwwonly -c 'head -5 /var/log/smsd_stats/status'
    ```
 
-   Expected: `drwxr-x--- root:wwwonly` on the directory and `-rw-r----- root:wwwonly` on `status`. If the owner is `uucp:dialer` or `nobody:dialer`, the old hook logic (`chown -R "$OWNER" $STATS_DIR` with `$OWNER` from `/var/spool/sms`) is still in effect — reinstall from the current repository, which sets `root:wwwonly` explicitly.
+   Expected: `drwxr-x--- root:wwwonly` on the directory and `-rw-r----- root:wwwonly` on `status`. If the owner is wrong or `status` lacks `0640` group read permission, run `sh /usr/local/bin/smsd-init.sh` or re-run `install.sh`.
 
 4. `report_device_details = yes` is set. Without it, the file exists but contains less detail, and the widget may show the modem model but not signal strength.
 
