@@ -27,7 +27,7 @@ class ServiceController extends ApiControllerBase
             return $info;
         }
 
-        if (preg_match('/^([^\ss:]+):\s*[^,]+\,\s*([^,\s]+).*?ssi:\s*(-?\d+)\s*dBm(?:\s*\\(([^)]+)\))?/m', $raw, $m)) {
+        if (preg_match('/^([^:\s]+):\s*[^,]+,\s*([^,\s]+).*?ssi:\s*(-?\d+)\s*dBm(?:\s*\(([^)]+)\))?/m', $raw, $m)) {
             $dbm = (int)$m[3];
             $pct = (int)round((($dbm + 113) / 62) * 100);
             $pct = max(0, min(100, $pct));
