@@ -4,6 +4,27 @@
 
 A lightweight Dashboard widget for **OPNsense** that displays the last 10 incoming SMS messages along with real-time GSM modem status and signal strength (tested with Huawei E1550).
 
+## Table of Contents
+
+- [Features](#features)
+- [Prerequisites](#prerequisites)
+  - [Configuring /usr/local/etc/smsd.conf](#configuring-usrlocaletcsmsdconf)
+- [Installation](#installation)
+  - [What install.sh does](#what-installsh-does)
+- [Uninstallation](#uninstallation)
+- [File Structure](#file-structure)
+  - [Widget files (installed by install.sh)](#widget-files-installed-by-installsh)
+  - [Boot hook and init script (installed by install.sh)](#boot-hook-and-init-script-installed-by-installsh)
+  - [Related files outside this directory](#related-files-outside-this-directory)
+- [Troubleshooting](#troubleshooting)
+  - ["Log file is not readable by wwwonly"](#log-file-is-not-readable-by-wwwonly-check-chown-rootwwwonly-and-chmod-640)
+  - [Widget shows "No SMS messages found"](#widget-shows-no-sms-messages-found-but-vartmpsmslog-has-content)
+  - ["Modem Signal: N/A"](#modem-signal-na)
+  - [Widget does not appear in the "Add widget" list](#widget-does-not-appear-in-the-add-widget-list)
+  - [Widget was working, then stopped after reboot](#widget-was-working-then-stopped-after-reboot)
+  - [Permission Verification (one-liner)](#permission-verification-one-liner)
+
+
 ## Features
 
 - Displays the **10 most recent incoming SMS messages** (newest on top) parsed from `/var/tmp/sms.log`.
