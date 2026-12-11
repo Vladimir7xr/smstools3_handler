@@ -13,7 +13,7 @@ export default class SmsTools extends BaseTableWidget {
     getMarkup() {
         let $container = $('<div></div>');
         let $signalBar = $(
-            '<div id="smstools-signal-bar" style="padding: 6px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.12); display: flex; justify-content: space-between; align-items: center; font-size: 12px;">' +
+            '<div class="smstools-signal-bar" style="padding: 6px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.12); display: flex; justify-content: space-between; align-items: center; font-size: 12px;">' +
             '<span class="text-muted">Modem: checking...</span>' +
             '<span></span>' +
             '</div>'
@@ -40,7 +40,10 @@ export default class SmsTools extends BaseTableWidget {
     }
 
     renderSignal(signal) {
-        let $bar = $('#smstools-signal-bar');
+        let $bar = this.$widget ? this.$widget.find('.smstools-signal-bar') : $('.smstools-signal-bar');
+        if (!$bar.length) {
+            return;
+        }
         if (!signal || !signal.available) {
             $bar.html(
                 '<span class="text-muted">Modem Signal: N/A</span>' +
@@ -64,7 +67,7 @@ export default class SmsTools extends BaseTableWidget {
             bars = 3;
         }
 
-        let heights = new Array(4, 7, 10, 14);
+        let heights = [4, 7, 10, 14];
         let barsHtml = '<span style="display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; margin-right: 6px;">';
         for (let i = 0; i < 4; i++) {
             let bg = i < bars ? color : 'rgba(255, 255, 255, 0.18)';
@@ -127,10 +130,12 @@ export default class SmsTools extends BaseTableWidget {
 
         this.updateTable('smstools-table', rows);
 
-        $('#smstools-table .grid-row').css({
-            'border-bottom': '1px solid rgba(255, 255, 255, 0.08)',
-            'border-top': 'none'
-        });
+        if (this.$widget) {
+            this.$widget.find('.grid-row').css({
+                'border-bottom': '1px solid rgba(255, 255, 255, 0.08)',
+                'border-top': 'none'
+            });
+        }
     }
 
     async onMarkupRendered() {
