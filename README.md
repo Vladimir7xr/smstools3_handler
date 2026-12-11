@@ -61,7 +61,7 @@ A set of scripts for executing commands on a server via SMS messages. Solution f
 - **gzip** — Log archive compression
 - **timeout** — Command execution time limiting (required for Bash version; Perl has built-in timeouts)
 - **OPNsense 24.x+** — Required only if you plan to use the OPNsense Dashboard Widget (see [`opnsense-widget/README.md`](https://github.com/Vladimir7xr/smstools3_handler/blob/main/opnsense-widget/README.md))
-- **Privilege separation enabled** on OPNsense (*System → Settings → Administration → Privilege Separation*) — required for the `wwwonly`-based file model described in [Security](#security)
+- **Privilege separation enabled** on OPNsense (*System → Settings → Administration → Strict security*) - required for the `wwwonly`-based file model described in [Security](#security)
 
 ---
 
