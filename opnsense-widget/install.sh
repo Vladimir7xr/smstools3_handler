@@ -4,12 +4,12 @@
 #
 # Symlink safety: /var/tmp is world-writable (1777) and uucp owns files there,
 # so it can unlink them and replace them with symlinks to root-owned files
-# (e.g. /usr/local/etc/sudoers.d/smstools). Plain touch/chown/chmod follow
-# symlinks and would change the target's ownership/mode. This script does
-# rm -f before touch (and rm -rf before mkdir) for /var/tmp paths, so any
-# planted symlink is removed first and the subsequent chown/chmod operate on
-# a freshly-created real file. /var/log is root-owned 0755, so the symlink
-# attack does not apply there; the [ -L ] guards are defense in depth.
+# (e.g. /usr/local/etc/sudoers.d/smstools). Plain chown/chmod follow symlinks
+# and would change the target's ownership/mode. This script removes a path
+# under /var/tmp ONLY IF it is a symlink, then recreates it if missing.
+# Regular files and their contents (SMS history, rate-limit state) are
+# preserved. /var/log is root-owned 0755, so the symlink attack does not
+# apply there; the [ -L ] guards are defense in depth.
 set -eu
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -145,8 +145,11 @@ find "$STATS_DIR" -type f -exec chmod 0640 {} \; 2>/dev/null || true
 
 # --- 8. SMS log: uucp writes (sms_event.pl), configd (root) reads -----------
 # wwwonly has NO direct access. All reads go through configd.
-# /var/tmp is world-writable: rm -f before touch to defeat symlink planting.
-rm -f "$SMS_LOG"
+# /var/tmp is world-writable: if the path is a symlink, remove it first.
+# A regular file is preserved - do not wipe the SMS history.
+if [ -L "$SMS_LOG" ]; then
+    rm -f "$SMS_LOG"
+fi
 touch "$SMS_LOG"
 chown uucp:dialer "$SMS_LOG"
 chmod 0600 "$SMS_LOG"
@@ -163,9 +166,14 @@ for f in "$CTRL_LOG" "$CMD_LOG"; do
 done
 
 # --- 10. Rate-limit directory: uucp only -------------------------------------
-# /var/tmp is world-writable: rm -rf before mkdir to defeat symlink planting.
-rm -rf "$RATE_DIR"
-mkdir -p "$RATE_DIR"
+# /var/tmp is world-writable: if the path is a symlink, remove it first.
+# A regular directory (and its rate-limit state) is preserved.
+if [ -L "$RATE_DIR" ]; then
+    rm -f "$RATE_DIR"
+fi
+if [ ! -d "$RATE_DIR" ]; then
+    mkdir -p "$RATE_DIR"
+fi
 chown uucp:dialer "$RATE_DIR"
 chmod 0700 "$RATE_DIR"
 
@@ -204,3 +212,9 @@ configctl webgui restart >/dev/null 2>&1 || true
 
 echo ""
 echo "Installation complete."
+echo "Next steps:"
+echo "  1. Log out of the OPNsense WebGUI and log back in (ACL reload)."
+echo "  2. Lobby -> Dashboard -> Add widget (+) -> 'SMS Tools (Last 10)'."
+echo "  3. Verify:"
+echo "     stat -f '%Sp %Su:%Sg %N' /var/tmp/sms.log /var/log/smsd_stats/status"
+echo "     configctl smstools widget_status"
