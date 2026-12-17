@@ -1,66 +1,119 @@
 #!/bin/sh
+# Install OPNsense SMS Tools Widget + handler glue.
+# Idempotent: safe to run multiple times.
 set -e
 
-SCRIPT_DIR=$(dirname "$0")
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
-STATS_DIR="/var/log/smsd_stats"
+# --- Paths -------------------------------------------------------------------
 SMS_LOG="/var/tmp/sms.log"
 CTRL_LOG="/var/log/smsctrl.log"
 CMD_LOG="/var/log/sms_commands.log"
 RATE_DIR="/var/tmp/sms_rate"
+STATS_DIR="/var/log/smsd_stats"
+SPOOL_DIR="/var/spool/sms"
 SECRET_FILE="/usr/local/etc/smsd.secret"
 
-HOOK_EARLY="/usr/local/etc/rc.syshook.d/early/50-smsd-init"
-HOOK_BIN="/usr/local/bin/smsd-init.sh"
+RC_CONF_SRC="${SCRIPT_DIR}/etc/rc.conf.d/smsd"
+RC_CONF_DST="/etc/rc.conf.d/smsd"
+
+BOOT_HOOK="/usr/local/etc/rc.syshook.d/early/50-smsd-init"
+INIT_BIN="/usr/local/bin/smsd-init.sh"
+EVENT_PL="/usr/local/bin/sms_event.pl"
 WRAPPER="/usr/local/bin/smstools_configd_wrapper.sh"
-ACTIONS="/usr/local/opnsense/service/conf/actions.d/actions_smstools.conf"
 SUDOERS="/usr/local/etc/sudoers.d/smstools"
-RC_CONF="/etc/rc.conf.d/smsd"
-PHP_FILE="/usr/local/opnsense/mvc/app/controllers/OPNsense/SmsTools/Api/ServiceController.php"
+ACTIONS="/usr/local/opnsense/service/conf/actions.d/actions_smstools.conf"
+PHP_CONTROLLER="/usr/local/opnsense/mvc/app/controllers/OPNsense/SmsTools/Api/ServiceController.php"
+WIDGET_JS="/usr/local/opnsense/www/js/widgets/SmsTools.js"
+WIDGET_META="/usr/local/opnsense/www/js/widgets/Metadata/SmsTools.xml"
 
-echo "Installing OPNsense SMS Tools Widget..."
-
-# 0. Sanity checks
+# --- 0. Sanity checks --------------------------------------------------------
 if [ "$(id -u)" != "0" ]; then
     echo "Error: must be run as root" >&2
     exit 1
 fi
+
+if [ ! -d /usr/local/opnsense ]; then
+    echo "Error: /usr/local/opnsense not found - this installer is for OPNsense." >&2
+    exit 1
+fi
+
 if ! id wwwonly >/dev/null 2>&1; then
     echo "Error: user 'wwwonly' not found." >&2
     echo "Enable System -> Settings -> Administration -> Strict security first." >&2
     exit 1
 fi
 
-# 1. Copy widget files preserving directory structure
+if ! id uucp >/dev/null 2>&1; then
+    echo "Error: user 'uucp' not found - FreeBSD base system required." >&2
+    exit 1
+fi
+
+if ! grep -q '^dialer:' /etc/group 2>/dev/null; then
+    echo "Error: group 'dialer' not found - FreeBSD base system required." >&2
+    exit 1
+fi
+
+echo "Installing OPNsense SMS Tools Widget..."
+
+# --- 1. Copy usr/ tree (widget + handler + configd actions) ------------------
 cp -R "${SCRIPT_DIR}/usr/" /usr/
 
-# 2. Hook scripts and executables: root-owned, 0755
-for h in "$HOOK_EARLY" "$HOOK_BIN" "$WRAPPER"; do
-    if [ -f "$h" ]; then
-        chown root:wheel "$h"
-        chmod 0755 "$h"
+# --- 2. rc.conf.d/smsd: do not overwrite an existing, working config ---------
+if [ -f "$RC_CONF_SRC" ]; then
+    if [ ! -f "$RC_CONF_DST" ]; then
+        install -m 0644 -o root -g wheel "$RC_CONF_SRC" "$RC_CONF_DST"
+        echo "Installed $RC_CONF_DST"
     else
-        echo "Warning: $h not found in source tree, skipping." >&2
+        echo "$RC_CONF_DST already exists - not overwriting."
+        if ! grep -q 'smsd_user="uucp"' "$RC_CONF_DST" \
+           || ! grep -q 'smsd_group="dialer"' "$RC_CONF_DST"; then
+            echo "WARNING: existing $RC_CONF_DST does not set uucp:dialer."
+            echo "Expected content:"
+            echo '  smsd_enable="YES"'
+            echo '  smsd_user="uucp"'
+            echo '  smsd_group="dialer"'
+        fi
     fi
+else
+    echo "Warning: $RC_CONF_SRC not found in source tree, skipping." >&2
+fi
+
+# --- 3. Executables ----------------------------------------------------------
+# Called by boot hook or configd (run as root):
+for f in "$BOOT_HOOK" "$INIT_BIN" "$WRAPPER"; do
+    [ -f "$f" ] || continue
+    chown root:wheel "$f"
+    chmod 0755 "$f"
 done
 
-# 3. Widget PHP / JS / XML: root-owned, readable
+# Called by smsd as uucp:dialer. Keep root-owned 0755 so the uucp process
+# cannot modify the handler code (defense in depth).
+if [ -f "$EVENT_PL" ]; then
+    chown root:wheel "$EVENT_PL"
+    chmod 0755 "$EVENT_PL"
+fi
+
+# --- 4. Widget PHP / JS / XML / ACL / configd actions ------------------------
 for f in \
-    "$PHP_FILE" \
+    "$PHP_CONTROLLER" \
+    "$WIDGET_JS" \
+    "$WIDGET_META" \
+    "$ACTIONS" \
+    /usr/local/opnsense/service/conf/actions.d/actions_smstools_init.conf \
     /usr/local/opnsense/mvc/app/models/OPNsense/SmsTools/ACL/ACL.xml \
-    /usr/local/opnsense/www/js/widgets/Metadata/SmsTools.xml \
-    /usr/local/opnsense/www/js/widgets/SmsTools.js ; do
+    /usr/local/opnsense/mvc/app/models/OPNsense/SmsTools/SmsTools.php ; do
     [ -f "$f" ] || continue
     chown root:wheel "$f"
     chmod 0644 "$f"
 done
 
-# 4. Validate PHP syntax before reloading WebGUI
-if [ -f "$PHP_FILE" ]; then
-    php -l "$PHP_FILE"
+# --- 5. PHP syntax check -----------------------------------------------------
+if [ -f "$PHP_CONTROLLER" ]; then
+    php -l "$PHP_CONTROLLER"
 fi
 
-# 5. sudoers: allow uucp to call configctl smstools execute_*
+# --- 6. sudoers: uucp -> configctl smstools execute_<cmd> -------------------
 if [ -f "$SUDOERS" ]; then
     chown root:wheel "$SUDOERS"
     chmod 0440 "$SUDOERS"
@@ -69,59 +122,58 @@ else
     echo "Warning: $SUDOERS not found in source tree, skipping." >&2
 fi
 
-# 6. rc.conf.d/smsd: run smsd as uucp:dialer
-if [ -f "$RC_CONF" ]; then
-    chown root:wheel "$RC_CONF"
-    chmod 0644 "$RC_CONF"
-else
-    echo "Warning: $RC_CONF not found in source tree, skipping." >&2
-fi
-
-# 7. Modem stats directory: uucp writes (smsd), configd reads (root)
+# --- 7. Stats directory: smsd (uucp) writes, configd (root) reads -----------
 mkdir -p "$STATS_DIR"
 chown uucp:dialer "$STATS_DIR"
 chmod 0750 "$STATS_DIR"
 find "$STATS_DIR" -type f -exec chown uucp:dialer {} \; 2>/dev/null || true
 find "$STATS_DIR" -type f -exec chmod 0640 {} \; 2>/dev/null || true
 
-# 8. SMS log: uucp writes (sms_event.pl), configd reads (root)
+# --- 8. SMS log: uucp writes (sms_event.pl), configd (root) reads -----------
 # wwwonly has NO direct access. All reads go through configd.
 touch "$SMS_LOG"
 chown uucp:dialer "$SMS_LOG"
 chmod 0600 "$SMS_LOG"
 
-# 9. Internal logs: uucp only
+# --- 9. Internal logs: uucp only ---------------------------------------------
 touch "$CTRL_LOG" "$CMD_LOG"
 chown uucp:dialer "$CTRL_LOG" "$CMD_LOG"
 chmod 0600 "$CTRL_LOG" "$CMD_LOG"
 
-# 10. Rate-limit directory: uucp only
+# --- 10. Rate-limit directory: uucp only -------------------------------------
 mkdir -p "$RATE_DIR"
 chown uucp:dialer "$RATE_DIR"
 chmod 0700 "$RATE_DIR"
 
-# 11. Spool: uucp:dialer
-mkdir -p /var/spool/sms/outgoing /var/spool/sms/checked /var/spool/sms/incoming \
-         /var/spool/sms/failed /var/spool/sms/sent
-chown -R uucp:dialer /var/spool/sms
+# --- 11. Spool: uucp:dialer --------------------------------------------------
+mkdir -p "$SPOOL_DIR/outgoing" "$SPOOL_DIR/checked" "$SPOOL_DIR/incoming" \
+         "$SPOOL_DIR/failed" "$SPOOL_DIR/sent"
+chown -R uucp:dialer "$SPOOL_DIR"
 
-# 12. Warn if command secret is missing
+# --- 12. Warn about missing command secret -----------------------------------
 if [ ! -f "$SECRET_FILE" ]; then
     echo ""
     echo "WARNING: $SECRET_FILE not found."
     echo "sms_event.pl will fall back to legacy no-secret mode: any authorized"
     echo "phone number can execute commands (sender ID spoofing risk)."
-    echo "Create it with:  echo 'YOUR_SECRET' > $SECRET_FILE && chown uucp:dialer $SECRET_FILE && chmod 0600 $SECRET_FILE"
+    echo "Create it:"
+    echo "  echo 'YOUR_SECRET' > $SECRET_FILE"
+    echo "  chown uucp:dialer $SECRET_FILE"
+    echo "  chmod 0600 $SECRET_FILE"
     echo ""
 fi
 
-# 13. Reload configd so new actions are picked up
+# --- 13. Reload configd to pick up new actions -------------------------------
 service configd restart
 
-# 14. Restart smsd so it picks up uucp:dialer from rc.conf.d
+# --- 14. Restart smsd to pick up uucp:dialer from rc.conf.d ------------------
 service smsd stop >/dev/null 2>&1 || true
 sleep 2
 service smsd start >/dev/null 2>&1 || true
+
+# --- 15. Reload WebGUI so the widget JS / ACL / menu are picked up -----------
+# Brief interruption of the WebGUI (usually < 2 s).
+configctl webgui restart >/dev/null 2>&1 || true
 
 echo ""
 echo "Installation complete."
