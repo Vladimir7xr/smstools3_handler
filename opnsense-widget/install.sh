@@ -1,7 +1,16 @@
 #!/bin/sh
 # Install OPNsense SMS Tools Widget + handler glue.
 # Idempotent: safe to run multiple times.
-set -e
+#
+# Symlink safety: /var/tmp is world-writable (1777) and uucp owns files there,
+# so it can unlink them and replace them with symlinks to root-owned files
+# (e.g. /usr/local/etc/sudoers.d/smstools). Plain touch/chown/chmod follow
+# symlinks and would change the target's ownership/mode. This script does
+# rm -f before touch (and rm -rf before mkdir) for /var/tmp paths, so any
+# planted symlink is removed first and the subsequent chown/chmod operate on
+# a freshly-created real file. /var/log is root-owned 0755, so the symlink
+# attack does not apply there; the [ -L ] guards are defense in depth.
+set -eu
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
@@ -123,6 +132,11 @@ else
 fi
 
 # --- 7. Stats directory: smsd (uucp) writes, configd (root) reads -----------
+# /var/log is root-owned, uucp cannot create entries there; [ -L ] guard is
+# defense in depth.
+if [ -L "$STATS_DIR" ]; then
+    rm -f "$STATS_DIR"
+fi
 mkdir -p "$STATS_DIR"
 chown uucp:dialer "$STATS_DIR"
 chmod 0750 "$STATS_DIR"
@@ -131,21 +145,34 @@ find "$STATS_DIR" -type f -exec chmod 0640 {} \; 2>/dev/null || true
 
 # --- 8. SMS log: uucp writes (sms_event.pl), configd (root) reads -----------
 # wwwonly has NO direct access. All reads go through configd.
+# /var/tmp is world-writable: rm -f before touch to defeat symlink planting.
+rm -f "$SMS_LOG"
 touch "$SMS_LOG"
 chown uucp:dialer "$SMS_LOG"
 chmod 0600 "$SMS_LOG"
 
 # --- 9. Internal logs: uucp only ---------------------------------------------
-touch "$CTRL_LOG" "$CMD_LOG"
-chown uucp:dialer "$CTRL_LOG" "$CMD_LOG"
-chmod 0600 "$CTRL_LOG" "$CMD_LOG"
+# /var/log is root-owned, [ -L ] guard is defense in depth.
+for f in "$CTRL_LOG" "$CMD_LOG"; do
+    if [ -L "$f" ]; then
+        rm -f "$f"
+    fi
+    touch "$f"
+    chown uucp:dialer "$f"
+    chmod 0600 "$f"
+done
 
 # --- 10. Rate-limit directory: uucp only -------------------------------------
+# /var/tmp is world-writable: rm -rf before mkdir to defeat symlink planting.
+rm -rf "$RATE_DIR"
 mkdir -p "$RATE_DIR"
 chown uucp:dialer "$RATE_DIR"
 chmod 0700 "$RATE_DIR"
 
 # --- 11. Spool: uucp:dialer --------------------------------------------------
+# chown -R on FreeBSD is physical (-P) by default: does not follow symlinks.
+# Top-level /var/spool is root-owned, so /var/spool/sms cannot be replaced
+# with a symlink by uucp.
 mkdir -p "$SPOOL_DIR/outgoing" "$SPOOL_DIR/checked" "$SPOOL_DIR/incoming" \
          "$SPOOL_DIR/failed" "$SPOOL_DIR/sent"
 chown -R uucp:dialer "$SPOOL_DIR"
@@ -177,9 +204,3 @@ configctl webgui restart >/dev/null 2>&1 || true
 
 echo ""
 echo "Installation complete."
-echo "Next steps:"
-echo "  1. Log out of the OPNsense WebGUI and log back in (ACL reload)."
-echo "  2. Lobby -> Dashboard -> Add widget (+) -> 'SMS Tools (Last 10)'."
-echo "  3. Verify:"
-echo "     stat -f '%Sp %Su:%Sg %N' /var/tmp/sms.log /var/log/smsd_stats/status"
-echo "     configctl smstools widget_status"
