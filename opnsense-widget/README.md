@@ -35,7 +35,7 @@ A lightweight Dashboard widget for **OPNsense** that displays the last 10 incomi
 - Supports multiple widget instances on the same dashboard without DOM ID collisions.
 - Auto-refreshes every **10 seconds**.
 - Built-in XSS protection and full visual compatibility with the OPNsense dark theme (`cicada`).
-- SMS bodies are decoded from UCS2-BE (if applicable) and have the command secret redacted (`[SECRET-REDACTED]`) by `sms_event.pl` before being written to `/var/tmp/sms.log`. The widget never sees the raw secret.
+- SMS bodies are decoded from UCS2-BE (if applicable) and have the command secret redacted (`[REDACTED]`) by `sms_event.pl` before being written to `/var/tmp/sms.log`. The widget never sees the raw secret.
 - All file reads go through OPNsense `configd` (`smstools raw_status`, `smstools raw_sms_log`). `wwwonly` never reads SMS files directly.
 
 ## Prerequisites
