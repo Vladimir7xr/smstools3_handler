@@ -9,9 +9,11 @@ use Sys::Hostname qw(hostname);
 use Encode qw(decode encode FB_CROAK);
 use Fcntl qw(O_RDWR O_CREAT LOCK_EX);
 
-umask(0027);
+# Logs are written as uucp:dialer with 0600 permissions after migration.
+# umask 0077 ensures new files created by this script are never world-readable.
+umask(0077);
 
-my @ALLOW_PHONES = ("79991234567", "79991234568");
+my @ALLOW_PHONES = ("79991234567", "79992345678");
 my $COMMAND_CHAR = "#";
 
 my $COMMAND_SECRET = '';
@@ -25,12 +27,14 @@ my $SEND_BACK_REPORT = "YES";
 my $MAX_SMS_LENGTH = 900;
 my $MAX_LOG_LENGTH = 2000;
 my $SENDSMS = "/usr/local/bin/sendsms";
-my $COMMAND_MODE = "LIST";
 my $MAX_LOG_SIZE_KB = 512;
 my $LOG_BACKUP_COUNT = 7;
 my $USE_GZIP = "NO";
 my $MAX_OUTPUT_BYTES = 65536;
 
+# Single source of truth for SMS-triggerable commands.
+# Must match case branches in smstools_configd_wrapper.sh and the
+# execute_<cmd> actions in actions_smstools.conf / sudoers.d/smstools.
 my @ALLOWED_COMMANDS = ("date", "uptime", "reboot");
 
 my $RATE_DIR = "/var/tmp/sms_rate";
@@ -41,6 +45,10 @@ my $RATE_MIN_INTERVAL = 2;
 my $SMS_LOG = "/var/tmp/sms.log";
 my $CTRL_LOG = "/var/log/smsctrl.log";
 my $COMMAND_LOG = "/var/log/sms_commands.log";
+
+# OPNsense configd bridge. If present, whitelisted SMS commands are executed
+# through configd (execute_<cmd>) instead of a local shell.
+my $CONFIGCTL = "/usr/local/sbin/configctl";
 
 my $HOSTNAME = hostname();
 $HOSTNAME =~ s/\..*//;
@@ -123,10 +131,9 @@ sub rotate_logs {
     if (open(my $fh, '>', $logfile)) { close $fh; }
     else { log_message("ERROR: truncate failed: $!"); close $lock; return; }
 
-    my $gid  = ($logfile eq $SMS_LOG) ? getgrnam('wwwonly') : getgrnam('wheel');
-    my $mode = ($logfile eq $SMS_LOG) ? 0640 : 0600;
-    chown(0, $gid, $logfile) if defined $gid;
-    chmod($mode, $logfile);
+    # No chown/chmod here: the file was created by this process (uucp:dialer)
+    # and new files inherit ownership from the running user. umask(0077)
+    # guarantees 0600 on creation.
 
     cleanup_old_backups($logfile);
     close $lock;
@@ -215,7 +222,7 @@ sub redact_secret {
     my ($s) = @_;
     return $s unless defined $s && length $s;
     return $s unless length $COMMAND_SECRET;
-    $s =~ s/\Q$COMMAND_SECRET\E/[SECRET-REDACTED]/g;
+    $s =~ s/\Q$COMMAND_SECRET\E/[REDACTED]/g;
     return $s;
 }
 
@@ -253,7 +260,10 @@ sub kill_tree {
     kill('KILL', $pid);
 }
 
-sub safe_execute {
+# Legacy shell execution path. Used only when configctl is not available
+# (non-OPNsense / Linux). $cmd is guaranteed to be one of @ALLOWED_COMMANDS:
+# an exact string match, no shell metacharacters can enter here.
+sub safe_execute_shell {
     my ($cmd) = @_;
     my $timeout = ($cmd =~ /\b(?:ping|curl|wget|nc)\b/) ? 30 : 60;
 
@@ -275,6 +285,57 @@ sub safe_execute {
     }
     close $w;
 
+    return _capture_child($pid, $r, $timeout);
+}
+
+# OPNsense configd execution path. Invokes `configctl smstools execute_<cmd>`,
+# which runs the wrapper behind configd. The wrapper has its own case-based
+# whitelist, so even if $cmd somehow got past Perl (it cannot), configd would
+# reject it.
+sub safe_execute_configd {
+    my ($cmd) = @_;
+    my $timeout = ($cmd =~ /\b(?:ping|curl|wget|nc)\b/) ? 30 : 60;
+
+    pipe(my $r, my $w) or return "ERROR: pipe: $!";
+    my $pid = fork();
+    if (!defined $pid) {
+        close $r; close $w;
+        return "ERROR: fork: $!";
+    }
+    if ($pid == 0) {
+        close $r;
+        setpgrp(0, 0);
+        open(STDIN, '<', '/dev/null');
+        open(STDOUT, '>&', $w);
+        open(STDERR, '>&', $w);
+        close $w;
+        exec('sudo', '-n', $CONFIGCTL, 'smstools', "execute_$cmd");
+        exit 127;
+    }
+    close $w;
+
+    my $raw = _capture_child($pid, $r, $timeout);
+    return $raw if $raw =~ /^ERROR:/;
+
+    # The wrapper returns the raw command output on success, or a JSON error
+    # envelope on rejection. Try to parse defensively.
+    my $data = eval {
+        require JSON::PP;
+        JSON::PP->new->utf8->decode($raw);
+    };
+    if (defined $data && ref($data) eq 'HASH') {
+        if ($data->{ok}) {
+            return defined $data->{output} ? $data->{output}
+                 : defined $data->{executed} ? $data->{executed}
+                 : $raw;
+        }
+        return "ERROR: " . ($data->{error} // "command rejected by configd");
+    }
+    return $raw;
+}
+
+sub _capture_child {
+    my ($pid, $r, $timeout) = @_;
     my $output = '';
     my $truncated = 0;
     my $deadline = time() + $timeout;
@@ -321,6 +382,14 @@ sub safe_execute {
     $output .= "\n... [truncated at $MAX_OUTPUT_BYTES bytes]" if $truncated == 1;
     $output = "Exit: $exit\n" . $output if $exit != 0;
     return $output;
+}
+
+sub safe_execute {
+    my ($cmd) = @_;
+    if (-x $CONFIGCTL) {
+        return safe_execute_configd($cmd);
+    }
+    return safe_execute_shell($cmd);
 }
 
 sub check_rate_limit {
@@ -454,22 +523,18 @@ sub process_received {
         return 1;
     }
 
-    my $output;
-    if ($COMMAND_MODE eq "LIST") {
-        my $found = 0;
-        for my $c (@ALLOWED_COMMANDS) {
-            if ($c eq $command) { $found = 1; last; }
-        }
-        if ($found) {
-            $output = safe_execute($command);
-        } else {
-            log_message("SECURITY: blocked command '" . sanitize_log($command) . "' from " . sanitize_log($phone));
-            return 1;
-        }
-    } else {
-        $output = safe_execute($command);
+    # Whitelist enforcement. This is the only path to execution.
+    # $command must be an exact string match against @ALLOWED_COMMANDS.
+    my $whitelisted = 0;
+    for my $c (@ALLOWED_COMMANDS) {
+        if ($c eq $command) { $whitelisted = 1; last; }
+    }
+    if (!$whitelisted) {
+        log_message("SECURITY: blocked command '" . sanitize_log($command) . "' from " . sanitize_log($phone));
+        return 1;
     }
 
+    my $output = safe_execute($command);
     $output = redact_secret($output) if defined $output;
 
     my $ts = strftime("%b %d %Y %H:%M:%S", localtime);
@@ -502,21 +567,25 @@ sub process_received {
     return 1;
 }
 
+# ---- Startup ----
+
+# Warn if launched as root. After migration, smsd runs as uucp:dialer and
+# this script must inherit that identity. Running as root creates root-owned
+# logs and defeats privilege separation. Do not die: keep migration smooth.
+if ($> == 0) {
+    my $warn = "WARN: sms_event.pl running as root (uid=0); expected uucp:dialer";
+    log_message($warn);
+    print STDERR "$warn\n";
+}
+
 make_path(dirname($SMS_LOG), dirname($CTRL_LOG), dirname($COMMAND_LOG));
 
-my $wwwonly_gid = getgrnam('wwwonly');
-my $wheel_gid   = getgrnam('wheel');
-
+# Ensure log files exist. Ownership and mode are inherited from the running
+# user (uucp:dialer) via umask(0077). No chown/chmod here: after migration
+# wwwonly has no direct read access to any of these files.
 for my $logfile ($SMS_LOG, $CTRL_LOG, $COMMAND_LOG) {
     sysopen(my $fh, $logfile, O_RDWR | O_CREAT, 0600) or next;
     close $fh;
-    if ($logfile eq $SMS_LOG && defined $wwwonly_gid) {
-        chown(0, $wwwonly_gid, $logfile);
-        chmod(0640, $logfile);
-    } elsif (defined $wheel_gid) {
-        chown(0, $wheel_gid, $logfile);
-        chmod(0600, $logfile);
-    }
 }
 
 rotate_logs($CTRL_LOG);
