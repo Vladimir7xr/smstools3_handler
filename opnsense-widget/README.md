@@ -439,7 +439,7 @@ Expected: `root:wheel 0644`, `11` sections (`metadata` + `start`, `stop`, `statu
 ### Permission Verification (one-liner)
 
 ```sh
-sh -c 'for f in /var/tmp/sms.log:600:uucp:dialer /var/log/smsctrl.log:600:uucp:dialer /var/log/sms_commands.log:600:uucp:dialer /var/log/smsd_stats:750:uucp:dialer /var/log/smsd_stats/status:640:uucp:dialer /var/tmp/sms_rate:700:uucp:dialer /usr/local/etc/smsd.secret:600:uucp:dialer /usr/local/bin/sms_event.pl:755:root:wheel /usr/local/bin/smstools_configd_wrapper.sh:755:root:wheel /usr/local/etc/sudoers.d/smstools:440:root:wheel /etc/rc.conf.d/smsd:644:root:wheel; do IFS=:; set -- $f; act=$(stat -f "%Lp:%Su:%Sg" "$1" 2>/dev/null); [ "$act" = "$2:$3:$4" ] && echo "OK   $1 ($act)" || echo "FAIL $1 (want $2:$3:$4, got $act)"; done'
+sh -c 'for f in /var/tmp/sms.log:600:uucp:dialer /var/log/smsctrl.log:600:uucp:dialer /var/log/sms_commands.log:600:uucp:dialer /var/log/smsd_stats:750:uucp:dialer /var/log/smsd_stats/status:644:uucp:dialer /var/tmp/sms_rate:700:uucp:dialer /usr/local/etc/smsd.secret:600:uucp:dialer /usr/local/bin/sms_event.pl:755:root:wheel /usr/local/bin/smstools_configd_wrapper.sh:755:root:wheel /usr/local/etc/sudoers.d/smstools:440:root:wheel /etc/rc.conf.d/smsd:644:root:wheel; do IFS=:; set -- $f; act=$(stat -f "%Lp:%Su:%Sg" "$1" 2>/dev/null); [ "$act" = "$2:$3:$4" ] && echo "OK   $1 ($act)" || echo "FAIL $1 (want $2:$3:$4, got $act)"; done'
 ```
 
 If everything prints `OK`, the permission model is intact. Any `FAIL` line points at the specific path that needs fixing — re-run `install.sh` or the specific `chown`/`chmod` from [Installation](#installation).
