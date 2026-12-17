@@ -3,10 +3,26 @@
 namespace OPNsense\SmsTools\Api;
 
 use OPNsense\Base\ApiControllerBase;
+use OPNsense\Core\Backend;
 
 class ServiceController extends ApiControllerBase
 {
-    private function getModemSignal()
+    // All file reads go through configd. smsd logs are uucp:dialer-owned
+    // and wwwonly has no direct access. configd runs actions as root and
+    // returns the raw content of the file.
+
+    private function readViaConfigd($action)
+    {
+        try {
+            $backend = new Backend();
+            $out = $backend->configdRun('smstools ' . $action);
+            return is_string($out) ? $out : '';
+        } catch (\Throwable $e) {
+            return '';
+        }
+    }
+
+    private function parseSignal($raw)
     {
         $info = array(
             'available' => false,
@@ -17,13 +33,7 @@ class ServiceController extends ApiControllerBase
             'percent'   => 0
         );
 
-        $file = '/var/log/smsd_stats/status';
-        if (!file_exists($file) || !is_readable($file)) {
-            return $info;
-        }
-
-        $raw = @file_get_contents($file);
-        if ($raw === false || trim($raw) === '') {
+        if (!is_string($raw) || trim($raw) === '') {
             return $info;
         }
 
@@ -43,59 +53,18 @@ class ServiceController extends ApiControllerBase
         return $info;
     }
 
-    public function getAction()
+    private function parseMessages($content)
     {
-        $logFile = '/var/tmp/sms.log';
-        $result = array(
-            'status'   => 'ok',
-            'signal'   => $this->getModemSignal(),
-            'messages' => array(),
-            'error'    => null
-        );
-
-        if (!file_exists($logFile)) {
-            $result['status'] = 'empty';
-            $result['error'] = 'Log file not found';
-            return $result;
-        }
-
-        if (!is_readable($logFile)) {
-            $result['status'] = 'error';
-            $result['error'] = 'Log file is not readable by wwwonly (check chown root:wwwonly and chmod 640)';
-            return $result;
-        }
-
-        $fp = @fopen($logFile, 'rb');
-        if ($fp === false) {
-            $result['status'] = 'error';
-            $result['error'] = 'Failed to open log file';
-            return $result;
-        }
-
-        $readBytes = 32768;
-        fseek($fp, 0, SEEK_END);
-        $fileSize = ftell($fp);
-        $offset = max(0, $fileSize - $readBytes);
-        fseek($fp, $offset, SEEK_SET);
-        $content = fread($fp, $readBytes);
-        fclose($fp);
-
-        if ($content === false || trim($content) === '') {
-            $result['status'] = 'empty';
-            return $result;
+        $messages = array();
+        if (!is_string($content) || trim($content) === '') {
+            return $messages;
         }
 
         $content = str_replace(array("\r\n", "\r"), "\n", $content);
 
-        if ($offset > 0) {
-            $firstHeaderPos = strpos($content, '====== SMS received:');
-            if ($firstHeaderPos !== false) {
-                $content = substr($content, $firstHeaderPos);
-            }
-        }
-
+        // Partial first block is naturally skipped: it does not start with
+        // the "====== SMS received:" marker after the split.
         $blocks = preg_split('/(?=^====== SMS received:)/m', $content, -1, PREG_SPLIT_NO_EMPTY);
-        $parsedMessages = array();
 
         foreach ($blocks as $block) {
             $block = trim($block);
@@ -120,15 +89,42 @@ class ServiceController extends ApiControllerBase
                 $received = trim($m[1]);
             }
 
-            $parsedMessages[] = array(
+            $messages[] = array(
                 'received' => $received,
                 'from'     => $from,
                 'body'     => $bodyPart
             );
         }
 
-        $result['messages'] = array_slice(array_reverse($parsedMessages), 0, 10);
+        return array_slice(array_reverse($messages), 0, 10);
+    }
 
+    public function getAction()
+    {
+        $result = array(
+            'status'   => 'ok',
+            'signal'   => array(
+                'available' => false,
+                'modem'     => '',
+                'state'     => '',
+                'dbm'       => null,
+                'quality'   => '',
+                'percent'   => 0
+            ),
+            'messages' => array(),
+            'error'    => null
+        );
+
+        $statusRaw = $this->readViaConfigd('raw_status');
+        $result['signal'] = $this->parseSignal($statusRaw);
+
+        $smsRaw = $this->readViaConfigd('raw_sms_log');
+        if (trim($smsRaw) === '') {
+            $result['status'] = 'empty';
+            return $result;
+        }
+
+        $result['messages'] = $this->parseMessages($smsRaw);
         return $result;
     }
 }
