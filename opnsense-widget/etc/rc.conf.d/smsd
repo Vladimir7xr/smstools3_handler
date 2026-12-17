@@ -1,0 +1,3 @@
+smsd_enable="YES"
+smsd_user="uucp"
+smsd_group="dialer"
