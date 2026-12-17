@@ -521,6 +521,17 @@ There is exactly one path to executing an SMS command:
 
 Three independent layers (Perl `eq` whitelist → `configd` action without `%s` → wrapper `case`). A failure in any one of them does not open a shell injection vector.
 
+### Platform-specific execution paths
+
+- **OPNsense:** whitelisted commands go through `sudo -n configctl smstools
+  execute_<cmd>` → configd → `smstools_configd_wrapper.sh` `case` whitelist →
+  binary. Three independent layers.
+- **Linux (no configd):** whitelisted commands are executed via
+  `/bin/sh -c "$cmd"`, where `$cmd` already passed the `@ALLOWED_COMMANDS`
+  `eq`-whitelist in Perl. One layer, no shell injection possible from SMS
+  content. If `sms_event.pl` itself is compromised, no additional barrier
+  exists — this is expected without configd.
+
 ### No `"ALL"` Mode
 
 Arbitrary command execution from SMS is incompatible with privilege separation. `@ALLOWED_COMMANDS` is the only source of truth for which commands can be triggered. There is no override.
