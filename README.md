@@ -175,7 +175,7 @@ eventhandler = /usr/local/bin/sms_event.pl
 
 # Optional: write smsd stats (signal, status) for the dashboard widget
 stats = /var/log/smsd_stats
-stats_interval = 60
+stats_interval = 31536000
 
 [Huawei_E1550]
 device = /dev/cuaU0.0
