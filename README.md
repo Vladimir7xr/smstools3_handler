@@ -395,7 +395,7 @@ Browser (wwwonly via PHP)
       └─> Backend()->configdRun('smstools raw_sms_log')
            └─> configd (root)
                 └─> /usr/local/bin/smstools_configd_wrapper.sh raw_sms_log
-                     └─> tail -c 32768 /var/tmp/sms.log (uucp:dialer 0600)
+                     └─> tail -n 200 /var/tmp/sms.log (uucp:dialer 0600)
 ```
 
 **Consequences:**
