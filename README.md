@@ -16,7 +16,6 @@ A set of scripts for executing commands on a server via SMS messages. Solution f
 - [OPNsense Dashboard Widget](#opnsense-dashboard-widget)
 - [Security](#security)
 - [Logging](#logging)
-- [Two Script Versions](#two-script-versions)
 - [Troubleshooting](#troubleshooting)
 - [License](#license)
 - [Important Disclaimer](#important-disclaimer)
@@ -34,34 +33,57 @@ A set of scripts for executing commands on a server via SMS messages. Solution f
 
 ### Security and Reliability
 
-- **Two security modes:** `"ALL"` (any command) and `"LIST"` (allowed only)
-- **Phone number whitelist:** Only trusted numbers can trigger commands
-- **Command secret (Bash & Perl):** Prevents command execution even if the sender ID is spoofed
-- **Secret redaction in logs:** Command secret is replaced with `[SECRET-REDACTED]` in the widget-readable log (after UCS2 decoding) and in command output
-- **Least-privilege file model:** Widget log is readable only by the web user (`wwwonly` on OPNsense); internal logs are root-only
-- **Resilient log permissions:** Ownership and mode are re-applied on every script run and after log rotation, not just at boot
-- **Rate limiting:** Per-phone-number throttling to prevent flooding
-- **Execution timeouts:** 60 sec for regular commands, 30 sec for network commands, with process tree cleanup
+- **Privilege separation:** `smsd` and `sms_event.pl` run as `uucp:dialer`
+  (the FreeBSD default for `smstools3`), not as `root`. `smsd-init.sh` sets
+  ownership on spool and log files at boot.
+- **Whitelist-only command execution:** SMS commands are validated against
+  `@ALLOWED_COMMANDS` in `sms_event.pl` and against a `case` whitelist in
+  `smstools_configd_wrapper.sh`. There is no "ALL" mode — arbitrary command
+  execution from SMS is incompatible with privilege separation.
+- **configd + sudo bridge on OPNsense:** `sms_event.pl` executes whitelisted
+  commands via `sudo -n configctl smstools execute_<cmd>`. The sudoers file
+  allows `uucp` to run only those specific configd actions.
+- **No `wwwonly` access to SMS data:** the WebGUI user has no direct read
+  access to `/var/tmp/sms.log`, `/var/log/smsd_stats/status`, or the internal
+  logs. The dashboard widget reads them through OPNsense `configd`
+  (`Backend()->configdRun('smstools raw_status')`), which runs as `root` and
+  is auditable.
+- **Phone number whitelist:** Only trusted numbers can trigger commands.
+- **Command secret:** Prevents command execution even if the sender ID is
+  spoofed.
+- **Secret redaction in logs:** The command secret is replaced with
+  `[SECRET-REDACTED]` in the widget-readable log (after UCS2 decoding) and in
+  command output.
+- **Rate limiting:** Per-phone-number throttling to prevent flooding.
+- **Execution timeouts:** 60 sec for regular commands, 30 sec for network
+  commands, with process tree cleanup.
 - **Detailed logging:** All operations recorded in three separate logs
-- **Automatic log rotation:** Configurable size threshold and optional gzip compression (cross-platform `stat` support for both Linux and FreeBSD/OPNsense)
+  (`/var/log/smsctrl.log`, `/var/log/sms_commands.log`, `/var/tmp/sms.log`).
+- **Automatic log rotation:** Configurable size threshold and optional gzip
+  compression (cross-platform `stat` support for both Linux and
+  FreeBSD/OPNsense).
+
+> **Note on configd limitations:** `type:script_output` actions do **not** pass
+> parameters (`%s`) to the command. Therefore SMS commands are exposed as
+> separate configd actions (`execute_date`, `execute_uptime`, `execute_reboot`)
+> with fixed arguments in `command:`. Adding a new SMS command requires four
+> edits: `actions_smstools.conf`, `sudoers.d/smstools`, `@ALLOWED_COMMANDS` in
+> `sms_event.pl`, and the `case` branch in `smstools_configd_wrapper.sh`.
 
 ---
 
 ## Requirements
 
-### Required Software
+- **smstools3** installed and configured
+- **sendsms** binary available (usually `/usr/local/bin/sendsms`)
+- **Perl 5** with core modules
+- **OPNsense 24.x+** (optional) — required only for the OPNsense Dashboard Widget
+  (see [`opnsense-widget/README.md`](opnsense-widget/README.md))
+- **For OPNsense privilege separation:** `configd` (built-in), `sudo`,
+  `uucp:dialer` system user/group (FreeBSD base), and the `wwwonly` user
+  (OPNsense WebGUI)
 
-- **smstools3** — Package for working with SMS via modem/GSM module
-- **Bash 4.0+** (for Bash script) or **Perl 5.10+** (for Perl version)
-- **Coreutils / BSD base utilities** (`grep`, `cut`, `sed`, `stat`, `flock`)
-
-### Optional (Recommended)
-
-- **iconv** — Proper UCS2 message handling in the Bash version (Perl uses built-in `Encode`)
-- **gzip** — Log archive compression
-- **timeout** — Command execution time limiting (required for Bash version; Perl has built-in timeouts)
-- **OPNsense 24.x+** — Required only if you plan to use the OPNsense Dashboard Widget (see [`opnsense-widget/README.md`](https://github.com/Vladimir7xr/smstools3_handler/blob/main/opnsense-widget/README.md))
-- **Privilege separation enabled** on OPNsense (*System → Settings → Administration → Strict security*) - required for the `wwwonly`-based file model described in [Security](#security)
+> **Platform tested:** OPNsense 27.x on FreeBSD/amd64.
 
 ---
 
