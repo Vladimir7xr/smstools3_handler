@@ -1,0 +1,1 @@
+uucp ALL=(root) NOPASSWD: /usr/local/sbin/configctl smstools execute_date, /usr/local/sbin/configctl smstools execute_uptime, /usr/local/sbin/configctl smstools execute_reboot
