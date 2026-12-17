@@ -5,7 +5,7 @@
 
 set -eu
 
-ACTION="$1"
+ACTION="${1:-}"
 shift || true
 
 SMS_LOG="/var/tmp/sms.log"
@@ -30,8 +30,10 @@ json_escape() {
 
 mask_sensitive() {
     # Mask phone numbers first (11-15 digits), then short codes (4-8 digits).
+    # The optional leading "+" must sit before the word boundary, otherwise
+    # "[[:<:]]" matches after the plus and leaves "+[phone]" in the output.
     printf '%s' "$1" | sed -E '
-        s/[[:<:]]\+?[0-9]{11,15}[[:>:]]/[phone]/g
+        s/\+?[[:<:]][0-9]{11,15}[[:>:]]/[phone]/g
         s/[[:<:]][0-9]{4,8}[[:>:]]/****/g
     '
 }
@@ -75,8 +77,13 @@ case "$ACTION" in
         ;;
 
     raw_sms_log)
+        # Slice by lines, not by bytes: `tail -c 32768` can cut through the
+        # middle of a two-byte UTF-8 character and leave an invalid byte at
+        # the start of the output. json_encode() in the PHP widget returns
+        # false on the first invalid byte, blanking the widget until new
+        # SMS shift the cut boundary.
         if [ -r "$SMS_LOG" ]; then
-            tail -c 32768 "$SMS_LOG"
+            tail -n 200 "$SMS_LOG"
         fi
         ;;
 
@@ -95,8 +102,13 @@ case "$ACTION" in
                 /usr/bin/uptime
                 ;;
             reboot)
-                printf 'rebooting...\n'
-                /sbin/reboot
+                # Return the confirmation text immediately, then reboot in
+                # the background after a short delay so configd can hand the
+                # output to sms_event.pl, which queues the SMS reply via
+                # sendsms, and smsd has time to actually transmit it before
+                # the system starts tearing processes down.
+                printf 'rebooting in 5s...\n'
+                (sleep 5 && /sbin/reboot) >/dev/null 2>&1 &
                 ;;
             *)
                 printf '{"ok":false,"error":"command not allowed"}\n'
