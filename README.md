@@ -473,7 +473,9 @@ The handler uses a **privilege-separated** model. `smsd`, `sms_event.pl`, and `s
 | Adversary | Capabilities | Mitigations |
 |---|---|---|
 | Unauthorized SMS sender | Sends SMS to the modem | `@ALLOW_PHONES` whitelist; command secret |
-| Spoofed sender ID (anyone in `@ALLOW_PHONES`) | Sends SMS that appears from a trusted number | Command secret (`/usr/local/etc/smsd.secret`) |
+| Spoofed sender ID (anyone in `@ALLOW_PHONES`) | Sends SMS that appears from a trusted number | Command secret (`/usr/local/etc/smsd.secret`): required in addition to the phone whitelist |
+| Secret leaked, no spoofing | Knows the secret, sends from own number | `@ALLOW_PHONES`: number must be whitelisted |
+| Secret leaked + spoofed sender ID | Knows the secret, can forge a whitelisted sender | **Both barriers fall** — protect the secret and the modem's SIM |
 | Compromised `wwwonly` (WebGUI) | Runs arbitrary code as `wwwonly` | No direct read access to SMS files (`uucp:dialer 0600`); all reads via `configd` (`root`) |
 | Compromised `uucp` (SMS handler) | Runs arbitrary code as `uucp` | Cannot modify `smsd.conf`, `smsd`, `sendsms`, `sms_event.pl`, wrapper, `rc.conf.d`, `sudoers` (all `root:wheel 0755`); whitelist gates command execution; `configd` actions are `execute_<cmd>` without `%s`, so arbitrary arguments are dropped before reaching the wrapper |
 | Local `root` | — | Outside scope (`root` has full system privileges) |
