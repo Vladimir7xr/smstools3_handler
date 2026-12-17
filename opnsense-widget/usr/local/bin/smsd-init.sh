@@ -32,6 +32,21 @@ fi
 /bin/chmod 0750 /var/log/smsd_stats
 /usr/bin/find /var/log/smsd_stats -type f -exec /bin/chmod 0640 {} +
 
+# Temp directory for sendsms stderr capture in sms_event.pl.
+# /var/log is root-owned, so uucp cannot unlink this entry (unlink needs
+# write on the parent). The -L check is defense-in-depth, same style as
+# smsd_stats. tempfile() uses O_CREAT|O_EXCL on random names, so a
+# pre-planted symlink inside the directory cannot be followed, and
+# UNLINK => 1 in sms_event.pl removes the file right after stderr is read.
+if [ -L /var/log/smstools ]; then
+    /bin/rm -f /var/log/smstools
+fi
+if [ ! -d /var/log/smstools ]; then
+    /bin/mkdir -p /var/log/smstools
+fi
+/usr/sbin/chown ${WRITER_USER}:${WRITER_GROUP} /var/log/smstools
+/bin/chmod 0750 /var/log/smstools
+
 # Internal logs: /var/log is root-owned, no symlink risk.
 for f in /var/log/smsctrl.log /var/log/sms_commands.log; do
     if [ -L "$f" ]; then
