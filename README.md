@@ -39,7 +39,7 @@ A set of scripts for executing commands on a server via SMS messages. Designed a
 - **No `wwwonly` access to SMS data:** The WebGUI user has no direct read access to `/var/tmp/sms.log`, `/var/log/smsd_stats/status`, or internal logs. The dashboard widget reads them through OPNsense `configd` (`Backend()->configdRun('smstools raw_status')`), which runs as `root` and is auditable.
 - **Phone number whitelist:** Only trusted numbers can trigger commands.
 - **Command secret:** Prevents command execution even if the sender ID is spoofed.
-- **Secret redaction in logs:** The command secret is replaced with `[SECRET-REDACTED]` in the widget-readable log (after UCS2 decoding) and in command output.
+- **Secret redaction in logs:** The command secret is replaced with `[REDACTED]` in the widget-readable log (after UCS2 decoding) and in command output.
 - **Rate limiting:** Per-phone-number throttling to prevent flooding.
 - **Execution timeouts:** 60 seconds for regular commands, 30 seconds for network commands, with process tree cleanup.
 - **Detailed logging:** All operations are recorded in three separate logs (`/var/log/smsctrl.log`, `/var/log/sms_commands.log`, `/var/tmp/sms.log`).
@@ -266,7 +266,7 @@ sudo chmod 0600 /usr/local/etc/smsd.secret
 
 Restart `smsd` after editing.
 
-The secret itself is redacted (`[SECRET-REDACTED]`) from `/var/tmp/sms.log` and from the SMS reply before being written to disk.
+The secret itself is redacted (`[REDACTED]`) from `/var/tmp/sms.log` and from the SMS reply before being written to disk.
 
 ### Command Modes
 
@@ -510,7 +510,7 @@ SMS commands then require the format `#<secret> <command>`. The secret is read o
 
 If `/usr/local/etc/smsd.secret` is missing or empty, `sms_event.pl` falls back to legacy no-secret mode and logs a warning at boot. This weakens the security model (sender-ID spoofing becomes possible). Always set the secret in production.
 
-The secret is redacted (`[SECRET-REDACTED]`) before being written to `/var/tmp/sms.log`, `/var/log/sms_commands.log`, and the SMS reply.
+The secret is redacted (`[REDACTED]`) before being written to `/var/tmp/sms.log`, `/var/log/sms_commands.log`, and the SMS reply.
 
 ### Whitelist-Only Command Execution
 
@@ -655,7 +655,7 @@ cat /var/log/smsd_stats/status
 
 ### Redaction
 
-The command secret (`/usr/local/etc/smsd.secret`) is replaced with `[SECRET-REDACTED]` before the SMS body is written to `/var/tmp/sms.log`, and before the command output is written to `/var/log/sms_commands.log` or sent back via SMS. This ensures viewing the log files never reveals the secret, even to `root`.
+The command secret (`/usr/local/etc/smsd.secret`) is replaced with `[REDACTED]` before the SMS body is written to `/var/tmp/sms.log`, and before the command output is written to `/var/log/sms_commands.log` or sent back via SMS. This ensures viewing the log files never reveals the secret, even to `root`.
 
 ---
 
