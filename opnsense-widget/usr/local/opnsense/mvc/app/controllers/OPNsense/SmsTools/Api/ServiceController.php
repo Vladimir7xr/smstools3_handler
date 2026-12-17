@@ -11,12 +11,38 @@ class ServiceController extends ApiControllerBase
     // and wwwonly has no direct access. configd runs actions as root and
     // returns the raw content of the file.
 
+    // Force $s into valid UTF-8 by replacing invalid byte sequences with
+    // the mbstring substitute character. The configd wrapper uses `tail -c`
+    // which can split a multi-byte UTF-8 character at the byte boundary.
+    // json_encode() returns false on the first invalid byte, which makes
+    // the widget silently stop receiving data until the next SMS shifts
+    // the cut boundary off the broken character.
+    private function sanitizeUtf8($s)
+    {
+        if (!is_string($s) || $s === '') {
+            return '';
+        }
+        if (function_exists('mb_convert_encoding')) {
+            $clean = @mb_convert_encoding($s, 'UTF-8', 'UTF-8');
+            if (is_string($clean)) {
+                return $clean;
+            }
+        }
+        if (function_exists('iconv')) {
+            $clean = @iconv('UTF-8', 'UTF-8//IGNORE', $s);
+            if (is_string($clean)) {
+                return $clean;
+            }
+        }
+        return $s;
+    }
+
     private function readViaConfigd($action)
     {
         try {
             $backend = new Backend();
             $out = $backend->configdRun('smstools ' . $action);
-            return is_string($out) ? $out : '';
+            return $this->sanitizeUtf8(is_string($out) ? $out : '');
         } catch (\Throwable $e) {
             return '';
         }
@@ -125,6 +151,16 @@ class ServiceController extends ApiControllerBase
         }
 
         $result['messages'] = $this->parseMessages($smsRaw);
+
+        // Belt-and-suspenders: if sanitization did not catch an invalid byte
+        // (e.g. mbstring and iconv are both unavailable), drop the message
+        // payload so json_encode() still succeeds and the widget keeps
+        // receiving the signal status.
+        if (json_encode($result) === false) {
+            $result['messages'] = array();
+            $result['error'] = 'Messages contained invalid encoding and were omitted';
+        }
+
         return $result;
     }
 }
