@@ -471,19 +471,22 @@ sub send_sms {
         return 0;
     }
 
-    # Capture stderr to a temp file so failures from sendsms are not lost.
-    my ($efh, $errfile);
-    eval {
-        ($efh, $errfile) = tempfile(
-            'sendsms_err.XXXXXXXX',
-            DIR    => dirname($CTRL_LOG),
-            UNLINK => 0,
-        );
-    };
-    if (!defined $efh) {
-        log_message("ERROR: tempfile for sendsms stderr failed: $@");
-        return 0;
-    }
+		# Capture stderr to a temp file so failures from sendsms are not lost.
+		# Directory is provisioned by smsd-init.sh (uucp:dialer, 0750).
+		# UNLINK => 1: stderr is already copied into log_message(), so the
+		# temp file is removed as soon as the filehandle is closed.
+	my ($efh, $errfile);
+	eval {
+    ($efh, $errfile) = tempfile(
+        'sendsms_err.XXXXXXXX',
+        DIR    => '/var/log/smstools',
+        UNLINK => 1,
+    );
+};
+	if (!defined $efh) {
+    log_message("ERROR: tempfile for sendsms stderr failed: $@");
+    return 0;
+}
 
     my $pid = fork();
     if (!defined $pid) {
