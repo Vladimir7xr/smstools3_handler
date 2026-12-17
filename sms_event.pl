@@ -5,6 +5,7 @@ use POSIX 'strftime';
 use File::Basename qw(dirname basename);
 use File::Copy qw(copy);
 use File::Path qw(make_path);
+use File::Temp qw(tempfile);
 use Sys::Hostname qw(hostname);
 use Encode qw(decode encode FB_CROAK);
 use Fcntl qw(O_RDWR O_CREAT LOCK_EX);
@@ -75,6 +76,32 @@ sub sanitize_output {
     $s = '' unless defined $s;
     $s =~ s/[\x00-\x09\x0b-\x1f\x7f]/./g;
     return $s;
+}
+
+# Normalize to a UTF-8 byte string (UTF8 flag off) so length() and substr()
+# operate on bytes, matching what sendsms and the log files expect.
+sub to_utf8_bytes {
+    my ($s) = @_;
+    return '' unless defined $s;
+    return utf8::is_utf8($s) ? encode('UTF-8', $s, FB_CROAK) : $s;
+}
+
+# Truncate a UTF-8 byte string to at most $max bytes without cutting
+# through the middle of a multi-byte character.
+sub truncate_utf8_bytes {
+    my ($s, $max) = @_;
+    return '' unless defined $s;
+    return $s if length($s) <= $max;
+    my $cut = $max;
+    while ($cut > 0) {
+        my $b = ord(substr($s, $cut, 1));
+        if (($b & 0xC0) == 0x80) {
+            $cut--;
+        } else {
+            last;
+        }
+    }
+    return substr($s, 0, $cut);
 }
 
 sub log_message {
@@ -444,20 +471,60 @@ sub send_sms {
         return 0;
     }
 
+    # Capture stderr to a temp file so failures from sendsms are not lost.
+    my ($efh, $errfile);
+    eval {
+        ($efh, $errfile) = tempfile(
+            'sendsms_err.XXXXXXXX',
+            DIR    => dirname($CTRL_LOG),
+            UNLINK => 0,
+        );
+    };
+    if (!defined $efh) {
+        log_message("ERROR: tempfile for sendsms stderr failed: $@");
+        return 0;
+    }
+
     my $pid = fork();
     if (!defined $pid) {
         log_message("ERROR: fork: $!");
+        close $efh;
+        unlink $errfile;
         return 0;
     }
     if ($pid == 0) {
-        open(STDIN, '<', '/dev/null');
+        open(STDIN,  '<', '/dev/null');
         open(STDOUT, '>', '/dev/null');
-        open(STDERR, '>', '/dev/null');
+        open(STDERR, '>&', $efh) or exit 126;
+        close $efh;
+        # Reset umask so sendsms creates the outgoing spool file with group
+        # access (0660) instead of inheriting 0600 from umask(0077).
+        umask(0007);
         exec($SENDSMS, $phone, $msg);
         exit 127;
     }
+    close $efh;
     waitpid($pid, 0);
-    return ($? >> 8) == 0;
+    my $exit = $? >> 8;
+
+    my $err = '';
+    if (open(my $rfh, '<', $errfile)) {
+        local $/;
+        $err = <$rfh> // '';
+        close $rfh;
+    }
+    unlink $errfile;
+
+    if ($exit != 0) {
+        $err = sanitize_log($err);
+        $err =~ s/\s+$//;
+        if (length $err > 300) {
+            $err = truncate_utf8_bytes($err, 300) . "... [truncated]";
+        }
+        log_message("ERROR: sendsms exit=$exit" . (length $err ? ": $err" : " (no stderr)"));
+        return 0;
+    }
+    return 1;
 }
 
 sub process_received {
@@ -535,12 +602,13 @@ sub process_received {
     }
 
     my $output = safe_execute($command);
-    $output = redact_secret($output) if defined $output;
+    $output = to_utf8_bytes($output);
+    $output = redact_secret($output);
 
     my $ts = strftime("%b %d %Y %H:%M:%S", localtime);
     my $log_out = $output;
     if (length($log_out) > $MAX_LOG_LENGTH) {
-        $log_out = substr($log_out, 0, $MAX_LOG_LENGTH) . "... [truncated]";
+        $log_out = truncate_utf8_bytes($log_out, $MAX_LOG_LENGTH) . "... [truncated]";
     }
 
     if (open(my $cf, '>>', $COMMAND_LOG)) {
@@ -554,9 +622,12 @@ sub process_received {
 
     if ($SEND_BACK_REPORT eq "YES") {
         my $sms = $output;
+        my $truncated = 0;
         if (length($sms) > $MAX_SMS_LENGTH) {
-            $sms = substr($sms, 0, $MAX_SMS_LENGTH) . "... [truncated]";
+            $sms = truncate_utf8_bytes($sms, $MAX_SMS_LENGTH);
+            $truncated = 1;
         }
+        $sms .= "... [truncated]" if $truncated;
         if (send_sms($phone, $sms)) {
             log_message("Reply sent to " . sanitize_log($phone) . " (" . length($sms) . " chars)");
         } else {
