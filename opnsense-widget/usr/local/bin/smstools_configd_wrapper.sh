@@ -107,8 +107,8 @@ case "$ACTION" in
                 # output to sms_event.pl, which queues the SMS reply via
                 # sendsms, and smsd has time to actually transmit it before
                 # the system starts tearing processes down.
-                printf 'rebooting in 5s...\n'
-                (sleep 5 && /sbin/reboot) >/dev/null 2>&1 &
+                printf 'rebooting in 10s...\n'
+                (sleep 10 && /sbin/reboot) >/dev/null 2>&1 &
                 ;;
             *)
                 printf '{"ok":false,"error":"command not allowed"}\n'
