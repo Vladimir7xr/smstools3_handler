@@ -36,13 +36,13 @@ A set of scripts for executing commands on a server via SMS messages. Designed a
 - **Privilege separation:** `smsd` and `sms_event.pl` run as `uucp:dialer` (the FreeBSD default for `smstools3`), not as `root`. `smsd-init.sh` sets ownership on spool and log files at boot.
 - **Whitelist-only command execution:** SMS commands are validated against `@ALLOWED_COMMANDS` in `sms_event.pl` and against a `case` whitelist in `smstools_configd_wrapper.sh`. There is no `"ALL"` mode — arbitrary command execution from SMS is incompatible with privilege separation.
 - **configd + sudo bridge on OPNsense:** `sms_event.pl` executes whitelisted commands via `sudo -n configctl smstools execute_<cmd>`. The `sudoers` file allows `uucp` to run only those specific `configd` actions.
-- **No `wwwonly` access to SMS data:** The WebGUI user has no direct read access to `/var/tmp/sms.log`, `/var/log/smsd_stats/status`, or internal logs. The dashboard widget reads them through OPNsense `configd` (`Backend()->configdRun('smstools raw_status')`), which runs as `root` and is auditable.
+- **No `wwwonly` access to SMS data:** The WebGUI user has no direct read access to `/var/log/smstools/sms.log`, `/var/log/smstools/stats/status`, or internal logs. The dashboard widget reads them through OPNsense `configd` (`Backend()->configdRun('smstools raw_status')`), which runs as `root` and is auditable.
 - **Phone number whitelist:** Only trusted numbers can trigger commands.
 - **Command secret:** Prevents command execution even if the sender ID is spoofed.
 - **Secret redaction in logs:** The command secret is replaced with `[REDACTED]` in the widget-readable log (after UCS2 decoding) and in command output.
 - **Rate limiting:** Per-phone-number throttling to prevent flooding.
 - **Execution timeouts:** 60 seconds for regular commands, 30 seconds for network commands, with process tree cleanup.
-- **Detailed logging:** All operations are recorded in three separate logs (`/var/log/smsctrl.log`, `/var/log/sms_commands.log`, `/var/tmp/sms.log`).
+- **Detailed logging:** All operations are recorded in three separate logs (`/var/log/smstools/smsctrl.log`, `/var/log/smstools/sms_commands.log`, `/var/log/smstools/sms.log`).
 - **Automatic log rotation:** Configurable size threshold and optional gzip compression (cross-platform file size check for both Linux and FreeBSD/OPNsense).
 
 > **Note on `configd` limitations:** `type:script_output` actions do **not** pass parameters (`%s`) to the command. Therefore, SMS commands are exposed as separate `configd` actions (`execute_date`, `execute_uptime`, `execute_reboot`) with fixed arguments in `command:`. Adding a new SMS command requires four edits: `actions_smstools.conf`, `sudoers.d/smstools`, `@ALLOWED_COMMANDS` in `sms_event.pl`, and the `case` branch in `smstools_configd_wrapper.sh`.
@@ -90,12 +90,12 @@ On OPNsense, permissions are configured automatically:
 | Path | Owner:Group | Mode |
 |---|---|---|
 | `/var/spool/sms` | `uucp:dialer` | — |
-| `/var/tmp/sms.log` | `uucp:dialer` | `0600` |
-| `/var/log/smsctrl.log` | `uucp:dialer` | `0600` |
-| `/var/log/sms_commands.log` | `uucp:dialer` | `0600` |
-| `/var/log/smsd_stats` | `uucp:dialer` | `0750` |
-| `/var/log/smsd_stats/*` | `uucp:dialer` | `0640` |
-| `/var/tmp/sms_rate` | `uucp:dialer` | `0700` |
+| `/var/log/smstools/sms.log` | `uucp:dialer` | `0600` |
+| `/var/log/smstools/smsctrl.log` | `uucp:dialer` | `0600` |
+| `/var/log/smstools/sms_commands.log` | `uucp:dialer` | `0600` |
+| `/var/log/smstools/stats` | `uucp:dialer` | `0750` |
+| `/var/log/smstools/stats/*` | `uucp:dialer` | `0640` |
+| `/var/log/smstools/rate` | `uucp:dialer` | `0700` |
 | `/usr/local/etc/smsd.secret` | `uucp:dialer` | `0600` |
 
 `wwwonly` (the WebGUI user) has no direct access to any of these files — the dashboard widget reads them through OPNsense `configd` (which runs as `root`).
@@ -106,14 +106,14 @@ On Linux (no `configd`), `sms_event.pl` runs as the same user as `smsd` (typical
 mkdir -p /var/spool/sms/{incoming,outgoing,checked,failed,sent}
 chown -R smsd:smsd /var/spool/sms 2>/dev/null || chown -R root:root /var/spool/sms
 
-mkdir -p /var/tmp/sms_rate
-chmod 0700 /var/tmp/sms_rate
+mkdir -p /var/log/smstools/rate
+chmod 0700 /var/log/smstools/rate
 
-mkdir -p /var/log/smsd_stats
-chmod 0750 /var/log/smsd_stats
+mkdir -p /var/log/smstools/stats
+chmod 0750 /var/log/smstools/stats
 
-touch /var/tmp/sms.log /var/log/smsctrl.log /var/log/sms_commands.log
-chmod 0600 /var/tmp/sms.log /var/log/smsctrl.log /var/log/sms_commands.log
+touch /var/log/smstools/sms.log /var/log/smstools/smsctrl.log /var/log/smstools/sms_commands.log
+chmod 0600 /var/log/smstools/sms.log /var/log/smstools/smsctrl.log /var/log/smstools/sms_commands.log
 ```
 
 ### 3. Install Scripts
@@ -174,7 +174,7 @@ PIDFILE = /var/spool/sms/smsd.pid
 eventhandler = /usr/local/bin/sms_event.pl
 
 # Optional: write smsd stats (signal, status) for the dashboard widget
-stats = /var/log/smsd_stats
+stats = /var/log/smstools/stats
 stats_interval = 31536000
 
 [Huawei_E1550]
@@ -215,7 +215,7 @@ PIDFILE = /var/spool/sms/smsd.pid
 eventhandler = /usr/local/bin/sms_event.pl
 
 # Optional: modem status for the OPNsense widget (see opnsense-widget/)
-stats = /var/log/smsd_stats
+stats = /var/log/smstools/stats
 stats_interval = 60
 
 [Huawei_E1550]
@@ -266,7 +266,7 @@ sudo chmod 0600 /usr/local/etc/smsd.secret
 
 Restart `smsd` after editing.
 
-The secret itself is redacted (`[REDACTED]`) from `/var/tmp/sms.log` and from the SMS reply before being written to disk.
+The secret itself is redacted (`[REDACTED]`) from `/var/log/smstools/sms.log` and from the SMS reply before being written to disk.
 
 ### Command Modes
 
@@ -277,7 +277,7 @@ There is only one mode: **whitelist**. The `@ALLOWED_COMMANDS` list in `sms_even
 Configured in `sms_event.pl`:
 
 ```perl
-my $RATE_DIR = "/var/tmp/sms_rate";
+my $RATE_DIR = "/var/log/smstools/rate";
 my $RATE_MAX = 20;           # max commands per window
 my $RATE_WINDOW = 3600;      # window in seconds (1 hour)
 my $RATE_MIN_INTERVAL = 2;   # min seconds between commands
@@ -295,7 +295,7 @@ my $USE_GZIP = "NO";   # set to "YES" to gzip rotated logs
 
 ### OPNsense: Signal Strength (Optional)
 
-The widget reads `/var/log/smsd_stats/status` through `configd` (action `raw_status`). `smsd` writes that file when `stats` and `stats_interval` are set in `smsd.conf`. No extra configuration is needed — the widget picks it up automatically.
+The widget reads `/var/log/smstools/stats/status` through `configd` (action `raw_status`). `smsd` writes that file when `stats` and `stats_interval` are set in `smsd.conf`. No extra configuration is needed — the widget picks it up automatically.
 
 ---
 
@@ -336,7 +336,7 @@ The command is matched **exactly** against `@ALLOWED_COMMANDS`. If the match fai
 1. `smsd` invokes `sms_event.pl RECEIVED <file>`.
 2. `sms_event.pl` parses the SMS, checks the sender, validates the secret, checks the rate limit, and matches `$command` against `@ALLOWED_COMMANDS`.
 3. On OPNsense, `sms_event.pl` calls `sudo -n configctl smstools execute_<command>`. `configd` runs the wrapper (`smstools_configd_wrapper.sh execute <command>`), which re-checks the `case` whitelist and runs the command.
-4. The output is written to `/var/log/sms_commands.log`, sent back via `sendsms` as an SMS reply, and appended to `/var/tmp/sms.log` (the widget shows the incoming SMS, not the outgoing reply).
+4. The output is written to `/var/log/smstools/sms_commands.log`, sent back via `sendsms` as an SMS reply, and appended to `/var/log/smstools/sms.log` (the widget shows the incoming SMS, not the outgoing reply).
 5. `smsctrl.log` records `Authorized SMS from ...`, `Reply sent to ...`, and `Completed status=RECEIVED`.
 
 ### What Happens on an Invalid Command
@@ -391,11 +391,11 @@ Browser (wwwonly via PHP)
       ├─> Backend()->configdRun('smstools raw_status')
       │    └─> configd (root)
       │         └─> /usr/local/bin/smstools_configd_wrapper.sh raw_status
-      │              └─> cat /var/log/smsd_stats/status (uucp:dialer 0640)
+      │              └─> cat /var/log/smstools/stats/status (uucp:dialer 0640)
       └─> Backend()->configdRun('smstools raw_sms_log')
            └─> configd (root)
                 └─> /usr/local/bin/smstools_configd_wrapper.sh raw_sms_log
-                     └─> tail -n 200 /var/tmp/sms.log (uucp:dialer 0600)
+                     └─> tail -n 200 /var/log/smstools/sms.log (uucp:dialer 0600)
 ```
 
 **Consequences:**
@@ -435,7 +435,7 @@ cd opnsense-widget/
 3. Sets ownership:
    - `root:wheel 0755` — `/usr/local/bin/smsd-init.sh`, `/usr/local/bin/smstools_configd_wrapper.sh`, `/usr/local/bin/sms_event.pl`, `/usr/local/etc/rc.syshook.d/early/50-smsd-init`
    - `root:wheel 0440` — `/usr/local/etc/sudoers.d/smstools`
-   - `uucp:dialer` — `/var/tmp/sms.log` (`0600`), `/var/log/smsd_stats` (`0750`), `/var/log/smsctrl.log` (`0600`), `/var/log/sms_commands.log` (`0600`), `/var/tmp/sms_rate` (`0700`), `/var/spool/sms` (all subdirs)
+   - `uucp:dialer` — `/var/log/smstools/sms.log` (`0600`), `/var/log/smstools/stats` (`0750`), `/var/log/smstools/smsctrl.log` (`0600`), `/var/log/smstools/sms_commands.log` (`0600`), `/var/log/smstools/rate` (`0700`), `/var/spool/sms` (all subdirs)
 4. Reloads `configd`, restarts `smsd`, and reloads WebGUI.
 
 **After installation:**
@@ -510,7 +510,7 @@ SMS commands then require the format `#<secret> <command>`. The secret is read o
 
 If `/usr/local/etc/smsd.secret` is missing or empty, `sms_event.pl` falls back to legacy no-secret mode and logs a warning at boot. This weakens the security model (sender-ID spoofing becomes possible). Always set the secret in production.
 
-The secret is redacted (`[REDACTED]`) before being written to `/var/tmp/sms.log`, `/var/log/sms_commands.log`, and the SMS reply.
+The secret is redacted (`[REDACTED]`) before being written to `/var/log/smstools/sms.log`, `/var/log/smstools/sms_commands.log`, and the SMS reply.
 
 ### Whitelist-Only Command Execution
 
@@ -540,7 +540,7 @@ Arbitrary command execution from SMS is incompatible with privilege separation. 
 
 ### Rate Limiting
 
-`/var/tmp/sms_rate` (owner `uucp:dialer`, `0700`) holds per-phone-number timestamp files. Defaults: 20 commands per 3600 s, minimum 2 s between commands. On exceed, the SMS is dropped and logged (`RATE LIMIT: ...`).
+`/var/log/smstools/rate` (owner `uucp:dialer`, `0700`) holds per-phone-number timestamp files. Defaults: 20 commands per 3600 s, minimum 2 s between commands. On exceed, the SMS is dropped and logged (`RATE LIMIT: ...`).
 
 ### File-Ownership Invariants
 
@@ -549,12 +549,12 @@ Arbitrary command execution from SMS is incompatible with privilege separation. 
 | Path | Owner:Group | Mode |
 |---|---|---|
 | `/var/spool/sms` | `uucp:dialer` | — |
-| `/var/tmp/sms.log` | `uucp:dialer` | `0600` |
-| `/var/log/smsctrl.log` | `uucp:dialer` | `0600` |
-| `/var/log/sms_commands.log` | `uucp:dialer` | `0600` |
-| `/var/log/smsd_stats` | `uucp:dialer` | `0750` |
-| `/var/log/smsd_stats/*` | `uucp:dialer` | `0640` |
-| `/var/tmp/sms_rate` | `uucp:dialer` | `0700` |
+| `/var/log/smstools/sms.log` | `uucp:dialer` | `0600` |
+| `/var/log/smstools/smsctrl.log` | `uucp:dialer` | `0600` |
+| `/var/log/smstools/sms_commands.log` | `uucp:dialer` | `0600` |
+| `/var/log/smstools/stats` | `uucp:dialer` | `0750` |
+| `/var/log/smstools/stats/*` | `uucp:dialer` | `0640` |
+| `/var/log/smstools/rate` | `uucp:dialer` | `0700` |
 | `/usr/local/etc/smsd.secret` | `uucp:dialer` | `0600` |
 | `/usr/local/bin/smsd-init.sh` | `root:wheel` | `0755` |
 | `/usr/local/bin/sms_event.pl` | `root:wheel` | `0755` |
@@ -574,12 +574,12 @@ All logs are written by `sms_event.pl` (running as `uucp:dialer`) and are **not 
 
 | Path | Owner:Group | Mode | Purpose |
 |---|---|---|---|
-| `/var/log/smsctrl.log` | `uucp:dialer` | `0600` | Control flow: startup, auth decisions, secret redaction events, rotation events, errors |
-| `/var/log/sms_commands.log` | `uucp:dialer` | `0600` | Executed SMS commands: timestamp, sender, command, output (truncated to `MAX_LOG_LENGTH`) |
-| `/var/tmp/sms.log` | `uucp:dialer` | `0600` | Inbound SMS history for the dashboard widget (parsed by `ServiceController.php` via `configd` → `raw_sms_log`) |
-| `/var/log/smsd_stats/status` | `uucp:dialer` | `0640` | Modem status written by `smsd`; parsed by `ServiceController.php` via `configd` → `raw_status` |
+| `/var/log/smstools/smsctrl.log` | `uucp:dialer` | `0600` | Control flow: startup, auth decisions, secret redaction events, rotation events, errors |
+| `/var/log/smstools/sms_commands.log` | `uucp:dialer` | `0600` | Executed SMS commands: timestamp, sender, command, output (truncated to `MAX_LOG_LENGTH`) |
+| `/var/log/smstools/sms.log` | `uucp:dialer` | `0600` | Inbound SMS history for the dashboard widget (parsed by `ServiceController.php` via `configd` → `raw_sms_log`) |
+| `/var/log/smstools/stats/status` | `uucp:dialer` | `0640` | Modem status written by `smsd`; parsed by `ServiceController.php` via `configd` → `raw_status` |
 
-> **Note:** `/var/log/smsd_stats` is created and owned by `uucp:dialer` (`0750`) by `smsd-init.sh` at boot and by `install.sh` on first install.
+> **Note:** `/var/log/smstools/stats` is created and owned by `uucp:dialer` (`0750`) by `smsd-init.sh` at boot and by `install.sh` on first install.
 
 ### Log Formats
 
@@ -641,21 +641,21 @@ The `sms.log` rotation does not disrupt the widget — the widget reads the curr
 
 ```bash
 # Control log
-tail -f /var/log/smsctrl.log
+tail -f /var/log/smstools/smsctrl.log
 
 # Executed commands
-tail -f /var/log/sms_commands.log
+tail -f /var/log/smstools/sms_commands.log
 
 # Inbound SMS (raw)
-tail -f /var/tmp/sms.log
+tail -f /var/log/smstools/sms.log
 
 # Modem status
-cat /var/log/smsd_stats/status
+cat /var/log/smstools/stats/status
 ```
 
 ### Redaction
 
-The command secret (`/usr/local/etc/smsd.secret`) is replaced with `[REDACTED]` before the SMS body is written to `/var/tmp/sms.log`, and before the command output is written to `/var/log/sms_commands.log` or sent back via SMS. This ensures viewing the log files never reveals the secret, even to `root`.
+The command secret (`/usr/local/etc/smsd.secret`) is replaced with `[REDACTED]` before the SMS body is written to `/var/log/smstools/sms.log`, and before the command output is written to `/var/log/smstools/sms_commands.log` or sent back via SMS. This ensures viewing the log files never reveals the secret, even to `root`.
 
 ---
 
@@ -676,7 +676,7 @@ Check `smsctrl.log` for the actual error.
 Check `smsctrl.log` for the last lines:
 
 ```bash
-tail -20 /var/log/smsctrl.log
+tail -20 /var/log/smstools/smsctrl.log
 ```
 
 **Common causes:**
@@ -773,17 +773,17 @@ Old `ServiceController.php` still reads files directly. Verify:
 grep configdRun /usr/local/opnsense/mvc/app/controllers/OPNsense/SmsTools/Api/ServiceController.php
 ```
 
-Expected: calls to `configdRun('smstools raw_status')` and `configdRun('smstools raw_sms_log')`. If the file still calls `file_get_contents('/var/tmp/sms.log')` or `file_get_contents('/var/log/smsd_stats/status')`, redeploy from `opnsense-widget/usr/local/opnsense/mvc/.../ServiceController.php`.
+Expected: calls to `configdRun('smstools raw_status')` and `configdRun('smstools raw_sms_log')`. If the file still calls `file_get_contents('/var/log/smstools/sms.log')` or `file_get_contents('/var/log/smstools/stats/status')`, redeploy from `opnsense-widget/usr/local/opnsense/mvc/.../ServiceController.php`.
 
 ### Permissions Check (One-Liner)
 
 ```bash
-stat -f '%Sp %Su:%Sg %N'   /var/tmp/sms.log   /var/log/smsctrl.log   /var/log/sms_commands.log   /var/log/smsd_stats   /var/log/smsd_stats/status   /var/tmp/sms_rate   /usr/local/etc/smsd.secret   /usr/local/bin/sms_event.pl   /usr/local/bin/smstools_configd_wrapper.sh   /usr/local/etc/sudoers.d/smstools   /etc/rc.conf.d/smsd
+stat -f '%Sp %Su:%Sg %N'   /var/log/smstools/sms.log   /var/log/smstools/smsctrl.log   /var/log/smstools/sms_commands.log   /var/log/smstools/stats   /var/log/smstools/stats/status   /var/log/smstools/rate   /usr/local/etc/smsd.secret   /usr/local/bin/sms_event.pl   /usr/local/bin/smstools_configd_wrapper.sh   /usr/local/etc/sudoers.d/smstools   /etc/rc.conf.d/smsd
 ```
 
 **Expected:**
 
-- `uucp:dialer` — `/var/tmp/sms.log` (`0600`), `/var/log/smsctrl.log` (`0600`), `/var/log/sms_commands.log` (`0600`), `/var/log/smsd_stats` (`0750`), `/var/log/smsd_stats/status` (`0640`), `/var/tmp/sms_rate` (`0700`), `/usr/local/etc/smsd.secret` (`0600`)
+- `uucp:dialer` — `/var/log/smstools/sms.log` (`0600`), `/var/log/smstools/smsctrl.log` (`0600`), `/var/log/smstools/sms_commands.log` (`0600`), `/var/log/smstools/stats` (`0750`), `/var/log/smstools/stats/status` (`0640`), `/var/log/smstools/rate` (`0700`), `/usr/local/etc/smsd.secret` (`0600`)
 - `root:wheel` — `/usr/local/bin/sms_event.pl` (`0755`), `/usr/local/bin/smstools_configd_wrapper.sh` (`0755`), `/usr/local/etc/sudoers.d/smstools` (`0440`), `/etc/rc.conf.d/smsd` (`0644`)
 
 `wwwonly` should not appear anywhere.
@@ -846,7 +846,7 @@ Then re-run `smsd-init.sh` to fix ownership:
 `sms_event.pl` uses `-s $logfile` (Perl builtin `-s`), not the `stat` command. If rotation is failing, check `smsctrl.log` for the actual error:
 
 ```bash
-grep -i 'rotat' /var/log/smsctrl.log
+grep -i 'rotat' /var/log/smstools/smsctrl.log
 ```
 
 ### How to Verify the Whitelist Blocks Injections (Safe Test)
