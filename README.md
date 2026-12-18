@@ -94,7 +94,7 @@ On OPNsense, permissions are configured automatically:
 | `/var/log/smstools/smsctrl.log` | `uucp:dialer` | `0600` |
 | `/var/log/smstools/sms_commands.log` | `uucp:dialer` | `0600` |
 | `/var/log/smstools/stats` | `uucp:dialer` | `0750` |
-| `/var/log/smstools/stats/*` | `uucp:dialer` | `0640` |
+| `/var/log/smstools/stats/*` | `uucp:dialer` | `0644` |
 | `/var/log/smstools/rate` | `uucp:dialer` | `0700` |
 | `/usr/local/etc/smsd.secret` | `uucp:dialer` | `0600` |
 
@@ -391,7 +391,7 @@ Browser (wwwonly via PHP)
       ├─> Backend()->configdRun('smstools raw_status')
       │    └─> configd (root)
       │         └─> /usr/local/bin/smstools_configd_wrapper.sh raw_status
-      │              └─> cat /var/log/smstools/stats/status (uucp:dialer 0640)
+      │              └─> cat /var/log/smstools/stats/status (uucp:dialer 0644)
       └─> Backend()->configdRun('smstools raw_sms_log')
            └─> configd (root)
                 └─> /usr/local/bin/smstools_configd_wrapper.sh raw_sms_log
@@ -553,7 +553,7 @@ Arbitrary command execution from SMS is incompatible with privilege separation. 
 | `/var/log/smstools/smsctrl.log` | `uucp:dialer` | `0600` |
 | `/var/log/smstools/sms_commands.log` | `uucp:dialer` | `0600` |
 | `/var/log/smstools/stats` | `uucp:dialer` | `0750` |
-| `/var/log/smstools/stats/*` | `uucp:dialer` | `0640` |
+| `/var/log/smstools/stats/*` | `uucp:dialer` | `0644` |
 | `/var/log/smstools/rate` | `uucp:dialer` | `0700` |
 | `/usr/local/etc/smsd.secret` | `uucp:dialer` | `0600` |
 | `/usr/local/bin/smsd-init.sh` | `root:wheel` | `0755` |
@@ -577,7 +577,7 @@ All logs are written by `sms_event.pl` (running as `uucp:dialer`) and are **not 
 | `/var/log/smstools/smsctrl.log` | `uucp:dialer` | `0600` | Control flow: startup, auth decisions, secret redaction events, rotation events, errors |
 | `/var/log/smstools/sms_commands.log` | `uucp:dialer` | `0600` | Executed SMS commands: timestamp, sender, command, output (truncated to `MAX_LOG_LENGTH`) |
 | `/var/log/smstools/sms.log` | `uucp:dialer` | `0600` | Inbound SMS history for the dashboard widget (parsed by `ServiceController.php` via `configd` → `raw_sms_log`) |
-| `/var/log/smstools/stats/status` | `uucp:dialer` | `0640` | Modem status written by `smsd`; parsed by `ServiceController.php` via `configd` → `raw_status` |
+| `/var/log/smstools/stats/status` | `uucp:dialer` | `0644` | Modem status written by `smsd`; parsed by `ServiceController.php` via `configd` → `raw_status` |
 
 > **Note:** `/var/log/smstools/stats` is created and owned by `uucp:dialer` (`0750`) by `smsd-init.sh` at boot and by `install.sh` on first install.
 
@@ -783,7 +783,7 @@ stat -f '%Sp %Su:%Sg %N'   /var/log/smstools/sms.log   /var/log/smstools/smsctrl
 
 **Expected:**
 
-- `uucp:dialer` — `/var/log/smstools/sms.log` (`0600`), `/var/log/smstools/smsctrl.log` (`0600`), `/var/log/smstools/sms_commands.log` (`0600`), `/var/log/smstools/stats` (`0750`), `/var/log/smstools/stats/status` (`0640`), `/var/log/smstools/rate` (`0700`), `/usr/local/etc/smsd.secret` (`0600`)
+- `uucp:dialer` — `/var/log/smstools/sms.log` (`0600`), `/var/log/smstools/smsctrl.log` (`0600`), `/var/log/smstools/sms_commands.log` (`0600`), `/var/log/smstools/stats` (`0750`), `/var/log/smstools/stats/status` (`0644`), `/var/log/smstools/rate` (`0700`), `/usr/local/etc/smsd.secret` (`0600`)
 - `root:wheel` — `/usr/local/bin/sms_event.pl` (`0755`), `/usr/local/bin/smstools_configd_wrapper.sh` (`0755`), `/usr/local/etc/sudoers.d/smstools` (`0440`), `/etc/rc.conf.d/smsd` (`0644`)
 
 `wwwonly` should not appear anywhere.
