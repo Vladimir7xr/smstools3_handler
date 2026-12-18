@@ -38,14 +38,14 @@ my $MAX_OUTPUT_BYTES = 65536;
 # execute_<cmd> actions in actions_smstools.conf / sudoers.d/smstools.
 my @ALLOWED_COMMANDS = ("date", "uptime", "reboot");
 
-my $RATE_DIR = "/var/tmp/sms_rate";
+my $RATE_DIR = "/var/log/smstools/rate";
 my $RATE_MAX = 20;
 my $RATE_WINDOW = 3600;
 my $RATE_MIN_INTERVAL = 2;
 
-my $SMS_LOG = "/var/tmp/sms.log";
-my $CTRL_LOG = "/var/log/smsctrl.log";
-my $COMMAND_LOG = "/var/log/sms_commands.log";
+my $SMS_LOG = "/var/log/smstools/sms.log";
+my $CTRL_LOG = "/var/log/smstools/smsctrl.log";
+my $COMMAND_LOG = "/var/log/smstools/sms_commands.log";
 
 # OPNsense configd bridge. If present, whitelisted SMS commands are executed
 # through configd (execute_<cmd>) instead of a local shell.
@@ -492,7 +492,6 @@ sub send_sms {
     if (!defined $pid) {
         log_message("ERROR: fork: $!");
         close $efh;
-        unlink $errfile;
         return 0;
     }
     if ($pid == 0) {
@@ -506,7 +505,17 @@ sub send_sms {
         exec($SENDSMS, $phone, $msg);
         exit 127;
     }
+    waitpid($pid, 0);
+    my $exit = $? >> 8;
+
+    my $err = '';
+    seek($efh, 0, 0);
+    {
+        local $/;
+        $err = <$efh> // '';
+    }
     close $efh;
+
     waitpid($pid, 0);
     my $exit = $? >> 8;
 
