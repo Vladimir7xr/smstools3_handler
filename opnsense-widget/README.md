@@ -30,12 +30,12 @@ A lightweight Dashboard widget for **OPNsense** that displays the last 10 incomi
 
 ## Features
 
-- Displays the **10 most recent incoming SMS messages** (newest on top) parsed from `/var/tmp/sms.log` **via OPNsense `configd`**.
-- Shows **modem model, state** (`Idle`, `Receiving`, `Sending`), and **GSM signal indicator** (visual signal bars, percentage, dBm, and quality rating) from `/var/log/smsd_stats/status` **via OPNsense `configd`**.
+- Displays the **10 most recent incoming SMS messages** (newest on top) parsed from `/var/log/smstools/sms.log` **via OPNsense `configd`**.
+- Shows **modem model, state** (`Idle`, `Receiving`, `Sending`), and **GSM signal indicator** (visual signal bars, percentage, dBm, and quality rating) from `/var/log/smstools/stats/status` **via OPNsense `configd`**.
 - Supports multiple widget instances on the same dashboard without DOM ID collisions.
 - Auto-refreshes every **10 seconds**.
 - Built-in XSS protection and full visual compatibility with the OPNsense dark theme (`cicada`).
-- SMS bodies are decoded from UCS2-BE (if applicable) and have the command secret redacted (`[REDACTED]`) by `sms_event.pl` before being written to `/var/tmp/sms.log`. The widget never sees the raw secret.
+- SMS bodies are decoded from UCS2-BE (if applicable) and have the command secret redacted (`[REDACTED]`) by `sms_event.pl` before being written to `/var/log/smstools/sms.log`. The widget never sees the raw secret.
 - All file reads go through OPNsense `configd` (`smstools raw_status`, `smstools raw_sms_log`). `wwwonly` never reads SMS files directly.
 
 ## Prerequisites
@@ -46,11 +46,11 @@ A lightweight Dashboard widget for **OPNsense** that displays the last 10 incomi
 
    | Path | Owner:Group | Mode |
    |------|-------------|------|
-   | `/var/tmp/sms.log` | `uucp:dialer` | `0600` |
-   | `/var/log/smsd_stats` (and files inside) | `uucp:dialer` | `0750` / `0640` |
-   | `/var/log/smsctrl.log` | `uucp:dialer` | `0600` |
-   | `/var/log/sms_commands.log` | `uucp:dialer` | `0600` |
-   | `/var/tmp/sms_rate` | `uucp:dialer` | `0700` |
+   | `/var/log/smstools/sms.log` | `uucp:dialer` | `0600` |
+   | `/var/log/smstools/stats` (and files inside) | `uucp:dialer` | `0750` / `0640` |
+   | `/var/log/smstools/smsctrl.log` | `uucp:dialer` | `0600` |
+   | `/var/log/smstools/sms_commands.log` | `uucp:dialer` | `0600` |
+   | `/var/log/smstools/rate` | `uucp:dialer` | `0700` |
    | `/usr/local/etc/smsd.secret` | `uucp:dialer` | `0600` |
 
    These are set automatically by `install.sh` and by `smsd-init.sh` at boot. `wwwonly` has no direct access to any of these files.
@@ -84,7 +84,7 @@ failed = /var/spool/sms/failed
 sent = /var/spool/sms/sent
 autosplit = 3
 eventhandler = /usr/local/bin/sms_event.pl
-stats = /var/log/smsd_stats
+stats = /var/log/smstools/stats
 stats_interval = 31536000
 
 [Huawei_E1550]
@@ -101,7 +101,7 @@ init2 = AT+CNMI=2,1,0,0,0
 
 Notes on the paths in this example:
 
-- `stats = /var/log/smsd_stats` — directory where `smsd` writes status and per-modem files. `smsd` runs as `uucp:dialer` (not `root`), so the directory must be `uucp:dialer 0750` and files inside `uucp:dialer 0640`. `install.sh` and `smsd-init.sh` set this automatically. The widget reads these files via `configd`, which runs as `root` and can read `uucp:dialer`-owned files.
+- `stats = /var/log/smstools/stats` — directory where `smsd` writes status and per-modem files. `smsd` runs as `uucp:dialer` (not `root`), so the directory must be `uucp:dialer 0750` and files inside `uucp:dialer 0640`. `install.sh` and `smsd-init.sh` set this automatically. The widget reads these files via `configd`, which runs as `root` and can read `uucp:dialer`-owned files.
 - `eventhandler = /usr/local/bin/sms_event.pl` — the only handler. The widget reads the resulting logs via `configd`.
 - `report_device_details = yes` must be inside the `[Huawei_E1550]` (modem) section, not in the global section. `stats` and `stats_interval` must be outside, in the global section. Getting this wrong is the most common reason the modem block shows `"N/A"`.
 
@@ -127,18 +127,18 @@ service smsd stop && sleep 2 && service smsd start
 5. Verify file permissions:
 
    ```sh
-   stat -f '%Sp %Su:%Sg %N'      /var/tmp/sms.log      /var/log/smsctrl.log      /var/log/sms_commands.log      /var/log/smsd_stats      /var/log/smsd_stats/status      /var/tmp/sms_rate      /usr/local/etc/smsd.secret      /usr/local/bin/sms_event.pl      /usr/local/bin/smstools_configd_wrapper.sh      /usr/local/etc/sudoers.d/smstools      /etc/rc.conf.d/smsd
+   stat -f '%Sp %Su:%Sg %N'      /var/log/smstools/sms.log      /var/log/smstools/smsctrl.log      /var/log/smstools/sms_commands.log      /var/log/smstools/stats      /var/log/smstools/stats/status      /var/log/smstools/rate      /usr/local/etc/smsd.secret      /usr/local/bin/sms_event.pl      /usr/local/bin/smstools_configd_wrapper.sh      /usr/local/etc/sudoers.d/smstools      /etc/rc.conf.d/smsd
    ```
 
    Expected output:
 
    ```text
-   -rw------- uucp:dialer /var/tmp/sms.log
-   -rw------- uucp:dialer /var/log/smsctrl.log
-   -rw------- uucp:dialer /var/log/sms_commands.log
-   drwxr-x--- uucp:dialer /var/log/smsd_stats
-   -rw-r----- uucp:dialer /var/log/smsd_stats/status
-   drwx------ uucp:dialer /var/tmp/sms_rate
+   -rw------- uucp:dialer /var/log/smstools/sms.log
+   -rw------- uucp:dialer /var/log/smstools/smsctrl.log
+   -rw------- uucp:dialer /var/log/smstools/sms_commands.log
+   drwxr-x--- uucp:dialer /var/log/smstools/stats
+   -rw-r----- uucp:dialer /var/log/smstools/stats/status
+   drwx------ uucp:dialer /var/log/smstools/rate
    -rw------- uucp:dialer /usr/local/etc/smsd.secret
    -rwxr-xr-x root:wheel  /usr/local/bin/sms_event.pl
    -rwxr-xr-x root:wheel  /usr/local/bin/smstools_configd_wrapper.sh
@@ -186,9 +186,9 @@ service smsd stop && sleep 2 && service smsd start
   - `root:wheel 0755` — `smsd-init.sh`, `smstools_configd_wrapper.sh`, `sms_event.pl`, `50-smsd-init`
   - `root:wheel 0440` — `sudoers.d/smstools`
   - `root:wheel 0644` — `actions_smstools.conf`, widget PHP/JS/XML, `/etc/rc.conf.d/smsd`
-  - `uucp:dialer 0600` — `/var/tmp/sms.log`, `/var/log/smsctrl.log`, `/var/log/sms_commands.log`
-  - `uucp:dialer 0750` — `/var/log/smsd_stats` (files inside `0640`)
-  - `uucp:dialer 0700` — `/var/tmp/sms_rate`
+  - `uucp:dialer 0600` — `/var/log/smstools/sms.log`, `/var/log/smstools/smsctrl.log`, `/var/log/smstools/sms_commands.log`
+  - `uucp:dialer 0750` — `/var/log/smstools/stats` (files inside `0640`)
+  - `uucp:dialer 0700` — `/var/log/smstools/rate`
   - `uucp:dialer` — `/var/spool/sms` (all subdirs)
 - Validates PHP syntax (`php -l`) and sudoers syntax (`visudo -c`).
 - Does **not** create `/usr/local/etc/smsd.secret` — the command secret belongs to you, not to the widget. The installer prints a warning with the exact commands to create it if the file is missing.
@@ -223,9 +223,9 @@ It does **not** remove:
 - `/usr/local/etc/smsd.secret` — your command secret. Keep this, otherwise after reinstall the handler falls back to legacy no-secret mode.
 - `/usr/local/etc/smsd.conf` — `smstools3` configuration.
 - `/var/spool/sms/` — incoming/outgoing SMS files.
-- `/var/tmp/sms.log`, `/var/log/smsctrl.log`, `/var/log/sms_commands.log` — your SMS history and command logs.
-- `/var/tmp/sms_rate` — rate-limit state.
-- `/var/log/smsd_stats` — modem stats written by `smsd`.
+- `/var/log/smstools/sms.log`, `/var/log/smstools/smsctrl.log`, `/var/log/smstools/sms_commands.log` — your SMS history and command logs.
+- `/var/log/smstools/rate` — rate-limit state.
+- `/var/log/smstools/stats` — modem stats written by `smsd`.
 - `/usr/local/bin/smsd`, `/usr/local/share/smstools/sendsms` — `smstools3` itself. Uninstall it separately with `pkg delete smstools3`.
 
 It also does not revert permissions on log files. The uninstall script prints the exact `rm` commands for full decommission at the end.
@@ -234,7 +234,7 @@ It also does not revert permissions on log files. The uninstall script prints th
 
 ### Widget files (installed by `install.sh`)
 
-- `usr/local/opnsense/mvc/app/controllers/OPNsense/SmsTools/Api/ServiceController.php` — Backend API controller. Reads `/var/tmp/sms.log` and `/var/log/smsd_stats/status` **through OPNsense `configd`** (`Backend()->configdRun('smstools raw_status')` and `Backend()->configdRun('smstools raw_sms_log')`) and returns them as JSON to the widget. `wwwonly` never calls `file_get_contents` on SMS files.
+- `usr/local/opnsense/mvc/app/controllers/OPNsense/SmsTools/Api/ServiceController.php` — Backend API controller. Reads `/var/log/smstools/sms.log` and `/var/log/smstools/stats/status` **through OPNsense `configd`** (`Backend()->configdRun('smstools raw_status')` and `Backend()->configdRun('smstools raw_sms_log')`) and returns them as JSON to the widget. `wwwonly` never calls `file_get_contents` on SMS files.
 - `usr/local/opnsense/mvc/app/models/OPNsense/SmsTools/ACL/ACL.xml` — Access Control List definition for `api/smstools/*`.
 - `usr/local/opnsense/www/js/widgets/Metadata/SmsTools.xml` — Widget registration metadata.
 - `usr/local/opnsense/www/js/widgets/SmsTools.js` — Frontend widget UI logic (instance-scoped rendering, HTML escaping, auto-refresh).
@@ -250,7 +250,7 @@ It also does not revert permissions on log files. The uninstall script prints th
 ### Boot hook and init script (installed by `install.sh`)
 
 - `usr/local/etc/rc.syshook.d/early/50-smsd-init` — One-line wrapper (`#!/bin/sh` + `/usr/local/bin/smsd-init.sh`). Runs before `smsd` starts at boot.
-- `usr/local/bin/smsd-init.sh` — Creates log directories and sets ownership to `uucp:dialer` on `/var/tmp/sms.log` (`0600`), `/var/log/smsctrl.log` (`0600`), `/var/log/sms_commands.log` (`0600`), `/var/tmp/sms_rate` (`0700`), and `/var/log/smsd_stats` (`0750` directory, `0640` files). Also ensures `/var/spool/sms` and its subdirs are `uucp:dialer`. Safe to run at any time — it only touches file metadata, not processes.
+- `usr/local/bin/smsd-init.sh` — Creates log directories and sets ownership to `uucp:dialer` on `/var/log/smstools/sms.log` (`0600`), `/var/log/smstools/smsctrl.log` (`0600`), `/var/log/smstools/sms_commands.log` (`0600`), `/var/log/smstools/rate` (`0700`), and `/var/log/smstools/stats` (`0750` directory, `0640` files). Also ensures `/var/spool/sms` and its subdirs are `uucp:dialer`. Safe to run at any time — it only touches file metadata, not processes.
 
 ### Related files outside this directory
 
@@ -267,11 +267,11 @@ Browser (wwwonly via PHP)
     ├─> Backend()->configdRun('smstools raw_status')
     │   └─> configd (root)
     │       └─> /usr/local/bin/smstools_configd_wrapper.sh raw_status
-    │           └─> cat /var/log/smsd_stats/status (uucp:dialer 0640)
+    │           └─> cat /var/log/smstools/stats/status (uucp:dialer 0640)
     └─> Backend()->configdRun('smstools raw_sms_log')
         └─> configd (root)
             └─> /usr/local/bin/smstools_configd_wrapper.sh raw_sms_log
-                └─> tail -c 32768 /var/tmp/sms.log (uucp:dialer 0600)
+                └─> tail -c 32768 /var/log/smstools/sms.log (uucp:dialer 0600)
 ```
 
 Consequences:
@@ -301,23 +301,23 @@ Old `ServiceController.php` still reads files directly as `wwwonly`. Verify:
 grep -n configdRun /usr/local/opnsense/mvc/app/controllers/OPNsense/SmsTools/Api/ServiceController.php
 ```
 
-Expected: calls to `configdRun('smstools raw_status')` and `configdRun('smstools raw_sms_log')`. If the file still calls `file_get_contents('/var/tmp/sms.log')` or `file_get_contents('/var/log/smsd_stats/status')` — redeploy from `opnsense-widget/usr/local/opnsense/mvc/.../ServiceController.php` and reload WebGUI:
+Expected: calls to `configdRun('smstools raw_status')` and `configdRun('smstools raw_sms_log')`. If the file still calls `file_get_contents('/var/log/smstools/sms.log')` or `file_get_contents('/var/log/smstools/stats/status')` — redeploy from `opnsense-widget/usr/local/opnsense/mvc/.../ServiceController.php` and reload WebGUI:
 
 ```sh
 configctl webgui restart
 ```
 
-> **Warning:** Do not `chmod 644 /var/tmp/sms.log` — that makes it world-readable to every local process, defeats the permission model, and re-opens the exact leak this project is designed to prevent.
+> **Warning:** Do not `chmod 644 /var/log/smstools/sms.log` — that makes it world-readable to every local process, defeats the permission model, and re-opens the exact leak this project is designed to prevent.
 
 ### Widget shows "No SMS messages found"
 
 Possible causes:
 
 1. The SMS log is genuinely empty (no SMS received since install). Send a test SMS from a whitelisted phone.
-2. `/var/tmp/sms.log` was not written because `sms_event.pl` failed to parse the SMS format. Check `smsctrl.log`:
+2. `/var/log/smstools/sms.log` was not written because `sms_event.pl` failed to parse the SMS format. Check `smsctrl.log`:
 
    ```sh
-   tail -20 /var/log/smsctrl.log
+   tail -20 /var/log/smstools/smsctrl.log
    ```
 
 3. UCS2 decoding failed in `sms_event.pl`, causing a hex dump to be written instead of UTF-8 text. Search for `UCS2 decode failed` in `smsctrl.log`.
@@ -327,15 +327,15 @@ Possible causes:
    configctl smstools raw_sms_log | tail -5
    ```
 
-   Expected: last lines of `/var/tmp/sms.log`.
+   Expected: last lines of `/var/log/smstools/sms.log`.
 
 ### "Modem Signal: N/A"
 
-The modem block shows `N/A` when `/var/log/smsd_stats/status` is missing, empty, or not readable. Since the widget reads via `configd` (`root`), it is unlikely a permissions issue — check the file itself:
+The modem block shows `N/A` when `/var/log/smstools/stats/status` is missing, empty, or not readable. Since the widget reads via `configd` (`root`), it is unlikely a permissions issue — check the file itself:
 
 ```sh
 configctl smstools raw_status | head -c 200
-ls -l /var/log/smsd_stats/status
+ls -l /var/log/smstools/stats/status
 ```
 
 If `raw_status` returns empty, either the file does not exist or `smsd` has not refreshed it yet. Check:
@@ -343,7 +343,7 @@ If `raw_status` returns empty, either the file does not exist or `smsd` has not 
 1. `stats` and `stats_interval` are in the global section of `/usr/local/etc/smsd.conf`, not inside `[Huawei_E1550]`:
 
    ```ini
-   stats = /var/log/smsd_stats
+   stats = /var/log/smstools/stats
    stats_interval = 31536000
 
    [Huawei_E1550]
@@ -358,13 +358,13 @@ If `raw_status` returns empty, either the file does not exist or `smsd` has not 
    ```sh
    service smsd stop && sleep 2 && service smsd start
    sleep 35
-   ls -la /var/log/smsd_stats/
+   ls -la /var/log/smstools/stats/
    ```
 
 3. The directory and file are owned by `uucp:dialer`:
 
    ```sh
-   stat -f '%Sp %Su:%Sg %N' /var/log/smsd_stats /var/log/smsd_stats/status
+   stat -f '%Sp %Su:%Sg %N' /var/log/smstools/stats /var/log/smstools/stats/status
    ```
 
    Expected: `drwxr-x--- uucp:dialer` and `-rw-r----- uucp:dialer`. If the owner is `root:wwwonly` or `root:wheel`, run `sh /usr/local/bin/smsd-init.sh` or re-run `install.sh`.
@@ -398,16 +398,16 @@ If `raw_status` returns empty, either the file does not exist or `smsd` has not 
 
 ### Widget was working, then stopped after reboot
 
-`/var/tmp` is a `tmpfs` on OPNsense and is cleared on reboot. The boot hook (`/usr/local/etc/rc.syshook.d/early/50-smsd-init`) should recreate `/var/tmp/sms.log` with correct permissions before `smsd` starts. If the widget shows `"not found"` after reboot, the hook did not run or failed:
+`/var/tmp` is a `tmpfs` on OPNsense and is cleared on reboot. The boot hook (`/usr/local/etc/rc.syshook.d/early/50-smsd-init`) should recreate `/var/log/smstools/sms.log` with correct permissions before `smsd` starts. If the widget shows `"not found"` after reboot, the hook did not run or failed:
 
 ```sh
 ls -la /usr/local/etc/rc.syshook.d/early/50-smsd-init
 cat /usr/local/etc/rc.syshook.d/early/50-smsd-init
 sh /usr/local/bin/smsd-init.sh
-stat -f '%Sp %Su:%Sg %N' /var/tmp/sms.log
+stat -f '%Sp %Su:%Sg %N' /var/log/smstools/sms.log
 ```
 
-Expected: hook points to `/usr/local/bin/smsd-init.sh`, `smsd-init.sh` prints `OK`, `/var/tmp/sms.log` is `uucp:dialer 0600`. If the hook is missing or wrong, re-run `install.sh`.
+Expected: hook points to `/usr/local/bin/smsd-init.sh`, `smsd-init.sh` prints `OK`, `/var/log/smstools/sms.log` is `uucp:dialer 0600`. If the hook is missing or wrong, re-run `install.sh`.
 
 Also verify `smsd` is running as `uucp:dialer` after reboot:
 
