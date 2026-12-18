@@ -516,17 +516,6 @@ sub send_sms {
     }
     close $efh;
 
-    waitpid($pid, 0);
-    my $exit = $? >> 8;
-
-    my $err = '';
-    if (open(my $rfh, '<', $errfile)) {
-        local $/;
-        $err = <$rfh> // '';
-        close $rfh;
-    }
-    unlink $errfile;
-
     if ($exit != 0) {
         $err = sanitize_log($err);
         $err =~ s/\s+$//;
