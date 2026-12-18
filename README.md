@@ -216,7 +216,7 @@ eventhandler = /usr/local/bin/sms_event.pl
 
 # Optional: modem status for the OPNsense widget (see opnsense-widget/)
 stats = /var/log/smstools/stats
-stats_interval = 60
+stats_interval = 31536000
 
 [Huawei_E1550]
 device = /dev/cuaU0.0
