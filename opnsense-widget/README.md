@@ -137,7 +137,7 @@ service smsd stop && sleep 2 && service smsd start
    -rw------- uucp:dialer /var/log/smstools/smsctrl.log
    -rw------- uucp:dialer /var/log/smstools/sms_commands.log
    drwxr-x--- uucp:dialer /var/log/smstools/stats
-   -rw-r----- uucp:dialer /var/log/smstools/stats/status
+   -rw-r--r-- uucp:dialer /var/log/smstools/stats/status
    drwx------ uucp:dialer /var/log/smstools/rate
    -rw------- uucp:dialer /usr/local/etc/smsd.secret
    -rwxr-xr-x root:wheel  /usr/local/bin/sms_event.pl
@@ -267,7 +267,7 @@ Browser (wwwonly via PHP)
     ├─> Backend()->configdRun('smstools raw_status')
     │   └─> configd (root)
     │       └─> /usr/local/bin/smstools_configd_wrapper.sh raw_status
-    │           └─> cat /var/log/smstools/stats/status (uucp:dialer 0640)
+    │           └─> cat /var/log/smstools/stats/status (uucp:dialer 0644)
     └─> Backend()->configdRun('smstools raw_sms_log')
         └─> configd (root)
             └─> /usr/local/bin/smstools_configd_wrapper.sh raw_sms_log
