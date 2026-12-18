@@ -8,8 +8,8 @@ set -eu
 ACTION="${1:-}"
 shift || true
 
-SMS_LOG="/var/tmp/sms.log"
-STATUS_FILE="/var/log/smsd_stats/status"
+SMS_LOG="/var/log/smstools/sms.log"
+STATUS_FILE="/var/log/smstools/stats/status"
 
 json_escape() {
     printf '%s' "$1" | awk '
