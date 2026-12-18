@@ -65,22 +65,18 @@ decommissioning smstools3 entirely.
   /etc/rc.conf.d/smsd              smsd still runs as uucp:dialer
   /usr/local/etc/smsd.secret       command secret (high-value, keep private)
   /var/spool/sms/                  incoming / outgoing SMS files
-  /var/log/smsd_stats/             modem status (written by smsd)
-  /var/tmp/sms.log                 SMS history
-  /var/log/smsctrl.log             control log
-  /var/log/sms_commands.log        command execution log
-  /var/tmp/sms_rate/               rate-limit state
+  /var/log/smstools/               runtime logs, modem stats, and rate-limit state
 
 Full decommission (removes smstools3 integration completely):
 
   rm -f /etc/rc.conf.d/smsd
   rm -f /usr/local/etc/smsd.secret
-  rm -rf /var/spool/sms /var/log/smsd_stats
-  rm -f /var/tmp/sms.log /var/log/smsctrl.log /var/log/sms_commands.log
-  rm -rf /var/tmp/sms_rate
+  rm -rf /var/spool/sms /var/log/smstools
 
 The smsd daemon itself (/usr/local/bin/smsd) and its config
 (/usr/local/etc/smsd.conf) are NOT removed by this script - only the
 widget and the SMS handler glue. Uninstall smstools3 with:
 
   pkg delete smstools3
+
+NOTE
