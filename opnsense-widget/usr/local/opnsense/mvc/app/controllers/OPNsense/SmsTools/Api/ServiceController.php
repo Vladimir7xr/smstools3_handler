@@ -11,12 +11,10 @@ class ServiceController extends ApiControllerBase
     // and wwwonly has no direct access. configd runs actions as root and
     // returns the raw content of the file.
 
-    // Force $s into valid UTF-8 by replacing invalid byte sequences with
-    // the mbstring substitute character. The configd wrapper uses `tail -c`
-    // which can split a multi-byte UTF-8 character at the byte boundary.
-    // json_encode() returns false on the first invalid byte, which makes
-    // the widget silently stop receiving data until the next SMS shifts
-    // the cut boundary off the broken character.
+    // Ensure valid UTF-8 by replacing malformed byte sequences with a
+    // substitute character. Although the wrapper slices by lines (`tail -n`),
+    // corrupted bytes from modem output or raw SMS logs can still slip in
+    // and cause json_encode() to return false, blanking the widget.
     private function sanitizeUtf8($s)
     {
         if (!is_string($s) || $s === '') {
