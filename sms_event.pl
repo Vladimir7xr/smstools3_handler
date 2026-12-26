@@ -10,6 +10,8 @@ use Sys::Hostname qw(hostname);
 use Encode qw(decode encode FB_CROAK);
 use Fcntl qw(O_RDWR O_CREAT LOCK_EX);
 
+$ENV{PATH} = '/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin';
+
 # Logs are written as uucp:dialer with 0600 permissions after migration.
 # umask 0077 ensures new files created by this script are never world-readable.
 umask(0077);
@@ -336,7 +338,7 @@ sub safe_execute_configd {
         open(STDOUT, '>&', $w);
         open(STDERR, '>&', $w);
         close $w;
-        exec('sudo', '-n', $CONFIGCTL, 'smstools', "execute_$cmd");
+        exec('/usr/local/bin/sudo', '-n', $CONFIGCTL, 'smstools', "execute_$cmd");
         exit 127;
     }
     close $w;
