@@ -27,7 +27,7 @@ if (open(my $sf, '<', '/usr/local/etc/smsd.secret')) {
 }
 
 my $SEND_BACK_REPORT = "YES";
-my $MAX_SMS_LENGTH = 900;
+my $MAX_SMS_LENGTH = 450;
 my $MAX_LOG_LENGTH = 2000;
 my $SENDSMS = "/usr/local/bin/sendsms";
 my $MAX_LOG_SIZE_KB = 512;
